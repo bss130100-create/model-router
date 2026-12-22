@@ -32,7 +32,7 @@ can't be compared.
 
 | cases | context | thread |
 | --- | --- | --- |
-| 33 private | 162/165 (3 too high) | 116/120 (4 too high) |
+| 33 private | 164/165 (1 too high) | 119/120 (1 too high) |
 | 12 made up | 60/60 | 60/60 |
 
 The guides were reworded after a first run scored 144/165 and 92/120; no label changed. The reply is JSON with

@@ -10,7 +10,6 @@ import {
   findRequest,
   findTag,
   isStuck,
-  lastRequest,
   levelFor,
   midTurnPick,
   parseClassifierReply,
@@ -29,6 +28,7 @@ const pick = (level: ModelRouterPick['level'], more: Partial<ModelRouterPick> = 
   by: 'rated',
   isCarried: false,
   why: '',
+  failure: null,
   ...more,
 })
 
@@ -125,7 +125,7 @@ const WAKE = [
   '<wake reason="mention" current-time="2026-10-26T17:12:18Z">',
   '  <project id="chan_1" type="project"><thread ts="cmsg_A">',
   '    <message trigger="true" from="system" trust="principal" role="initiator">You are a Thread Session #max</message>',
-  '    <message trigger="true" from="human" trust="principal" author="Sam" id="cmsg_C">it&#39;s live</message>',
+  '    <message trigger="true" from="human" trust="principal" author="Sam" id="cmsg_C">Tom&#39;s printer works</message>',
   '  </thread></project>',
   '  <system-note>If answering this message needs tool calls first...</system-note>',
   '</wake>',
@@ -139,7 +139,7 @@ describe('unwrap', () => {
   })
 
   test("a wake keeps only the person's message, not the system's", () => {
-    expect(unwrap(WAKE)).toEqual({ typed: "it's live", cited: '', notes: [] })
+    expect(unwrap(WAKE)).toEqual({ typed: "Tom's printer works", cited: '', notes: [] })
   })
 
   test('an older message shown beside the one that woke the thread does not count', () => {
@@ -153,7 +153,7 @@ describe('unwrap', () => {
 
   test('what the harness adds is nobody\'s words', () => {
     expect(unwrap('<task-notification><status>completed</status> #max</task-notification>').typed).toBe('')
-    expect(unwrap(`<system-reminder>note</system-reminder>\n${WAKE}`).typed).toBe("it's live")
+    expect(unwrap(`<system-reminder>note</system-reminder>\n${WAKE}`).typed).toBe("Tom's printer works")
   })
 })
 
@@ -190,12 +190,6 @@ describe('findRequest', () => {
   test('plain rows since the last reply are not taken for messages', () => {
     expect(find('fix it', 'composer', [reply, said('a skill text #max')]).text).toBe('fix it')
   })
-
-  test('lastRequest reads the last message back, past replies and events', () => {
-    const messages = lastRequest([said(wake('go #max')), reply, said(EVENT), reply])
-    expect(typedWords(messages)).toBe('go #max')
-    expect(lastRequest([said('a summary #max'), reply])).toEqual([])
-  })
 })
 
 describe('prepareClassifierInput', () => {
@@ -221,11 +215,11 @@ describe('prepareClassifierInput', () => {
       text: '',
       toolUses: [
         { tool: 'Bash', input: { command: 'git push' } },
-        { tool: 'mcp__hearthbot__post_message', input: { text: 'Tell me when it exists.' } },
+        { tool: 'mcp__hearthbot__post_message', input: { text: 'The logo is blue now.' } },
         { tool: 'mcp__x__post_message', input: {} },
       ],
     }
-    expect(rowText(row)).toBe('Tell me when it exists.')
+    expect(rowText(row)).toBe('The logo is blue now.')
   })
 })
 
@@ -273,7 +267,8 @@ describe('carryPick and midTurnPick', () => {
   })
 
   test('an old rating failure is not reported again', () => {
-    expect(carryPick(pick('medium', { by: 'error', why: 'timeout' })).by).toBe('rated')
+    expect(carryPick(pick('medium', { by: 'error', failure: 'timeout' }))).toEqual(pick('medium', { isCarried: true }))
+    expect(carryPick(pick('high', { failure: 'timeout' })).failure).toBe(null)
   })
 
   test('a message during a job raises it or leaves it, and a tag always counts', () => {
@@ -282,6 +277,13 @@ describe('carryPick and midTurnPick', () => {
     expect(midTurnPick(pick('high'), pick('low', { by: 'tag' })).level).toBe('low')
     expect(midTurnPick(pick('max', { by: 'tag' }), pick('high')).level).toBe('max')
     expect(midTurnPick(null, pick('low')).level).toBe('low')
+  })
+
+  test('a failed rating during a job keeps the job and says so, until the next rating works', () => {
+    const job = pick('high')
+    const broken = midTurnPick(job, pick('medium', { by: 'error', failure: 'timeout' }))
+    expect(broken).toEqual({ ...job, failure: 'timeout' })
+    expect(midTurnPick(broken, pick('low'))).toEqual(job)
   })
 })
 
@@ -299,12 +301,45 @@ describe('findCheck', () => {
     expect(key('bash scripts/run_tests.sh')).toBe('bash scripts/run_tests.sh')
   })
 
+  test("finds it behind uv, uvx, xvfb-run and a virtual environment's own python", () => {
+    const python = 'python -m pytest'
+    // How the apps are really tested.
+    expect(
+      key('uv run --no-project --python 3.13 --with pytest==9.1.1 --with fastapi==0.168.3 --with uvicorn==0.58.0 --with httpx2==2.18.1 python -m pytest -q'),
+    ).toBe(python)
+    expect(key('uv run --no-project --python 3.13 --with pytest==9.2.0 --with mcp==2.4.0 python -m pytest -q')).toBe(python)
+    expect(
+      key('cd argus && xvfb-run -a uv run --no-project --managed-python --python 3.13 --with-requirements requirements.txt --with pytest==9.1.1 python -m pytest -q 2>&1 | tail -5'),
+    ).toBe(python)
+    expect(key('node --test')).toBe('node --test')
+    expect(key('timeout 300 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -m pytest tests/ui.py')).toBe('python3 -m pytest tests/ui.py')
+    expect(key('uv run \\\n  --with pytest \\\n  pytest -q')).toBe('pytest')
+    expect(key('uv run --no-project pytest -q')).toBe('pytest')
+    expect(key('uv run -m pytest -q')).toBe('pytest')
+    expect(key('uvx --with httpx pytest tests')).toBe('pytest tests')
+    expect(key('xvfb-run -a npx playwright test')).toBe('npx playwright test')
+    expect(key('uvx pyright src')).toBe('pyright src')
+    expect(key('python3.13 -X dev -m pytest')).toBe('python3.13 dev -m pytest')
+    expect(key('.venv/bin/python -m pytest -q')).toBe('.venv/bin/python -m pytest')
+    expect(key('.venv/bin/pytest -q')).toBe('.venv/bin/pytest')
+  })
+
+  test('a command that only shows a version, the help or the list of tests is not one', () => {
+    for (const c of ['pytest --version', 'uvx pyright --help', 'pytest -h', 'python -m pytest --collect-only -q']) {
+      expect(key(c)).toBe(null)
+    }
+    expect(key('pytest --version && pytest -q')).toBe('pytest')
+  })
+
   test('a command that only names a check is not one', () => {
-    for (const c of ['cat ./check.sh', 'grep pytest setup.cfg', 'echo "a; pytest"', 'git commit -m "npm test"', 'pip install pytest']) {
+    for (const c of ['./tools/pytest-helper', 'uv run --with pytest python make_icons.py', 'uvx --from pytest cowsay', 'uv pip install pytest', 'cat ./check.sh', 'grep pytest setup.cfg', 'echo "a; pytest"', 'git commit -m "npm test"', 'pip install pytest']) {
       expect(key(c)).toBe(null)
     }
   })
 })
+
+// What the Bash tool answers when a command printed nothing.
+const SILENT = '(Bash completed with no output)'
 
 describe('checkOutcome', () => {
   const outcome = (command: string, isError: boolean, text = '') => checkOutcome(findCheck(command)!, isError, text)
@@ -327,6 +362,36 @@ describe('checkOutcome', () => {
 
   test('no evidence counts as neither', () => {
     expect(outcome('pytest | head -2', false, 'collected 5 items')).toBe(null)
+    expect(outcome('pytest | head -2', false, SILENT)).toBe(null)
+  })
+
+  test('the name of a single test is not the result', () => {
+    expect(outcome('npm test | tail', false, ' ✓ shows 2 errors in the form (3 ms)\n\nTests:       5 passed, 5 total')).toBe('passed')
+    expect(outcome('node --test | tail', false, '✔ retries 3 failed calls (1ms)\nok 4 - 1 failed login\nℹ pass 2\nℹ fail 0')).toBe('passed')
+    expect(outcome('claude plugin test . | tail', false, '(pass) meter > 1 failed write\n 85 pass\n 0 fail')).toBe('passed')
+    expect(outcome('pytest -v | tail', false, 'tests/a.py::test_says[2 errors] PASSED [ 50%]\n2 passed in 0.1s')).toBe('passed')
+    expect(outcome('npm test | head', false, 'PASS src/a.test.js\n ✓ adds (1 ms)')).toBe(null)
+  })
+
+  test('a single test that failed is proof enough, whatever its name', () => {
+    expect(outcome('npm test | head', false, 'PASS src/a.test.js\nFAIL src/b.test.js')).toBe('failed')
+    expect(outcome('node --test | head', false, '✖ keeps 5 passed checks (2ms)')).toBe('failed')
+    expect(outcome('claude plugin test . | head', false, '(fail) report > 5 passed')).toBe('failed')
+  })
+
+  test('knows a clean type check', () => {
+    expect(outcome('mypy src | tail -1', false, 'Success: no issues found in 3 source files')).toBe('passed')
+    expect(outcome('mypy src | tail -1', false, 'Found 2 errors in 1 file (checked 3 source files)')).toBe('failed')
+    expect(outcome('npx tsc --noEmit | head', false, SILENT)).toBe('passed')
+    expect(outcome('tsc -p . | head', false, '')).toBe('passed')
+    expect(outcome('tsc -p . | head', false, "a.ts(1,2): error TS2322: Type 'x'")).toBe('failed')
+  })
+
+  test('a step before the check that fails is not a failed check', () => {
+    expect(outcome('npm ci && npm test', true, 'npm error network timeout')).toBe(null)
+    expect(outcome('npm ci && npm test', true, 'added 5 packages\nTests: 1 failed, 4 passed')).toBe('failed')
+    expect(outcome('npm ci && npm test', false, 'Tests: 5 passed')).toBe('passed')
+    expect(outcome('npm ci; npm test', true, 'no summary')).toBe('failed')
   })
 })
 

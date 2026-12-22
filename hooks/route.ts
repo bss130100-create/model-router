@@ -74,17 +74,22 @@ export function levelFor(
 /** A turn the person did not start keeps the level of their job, at least DEFAULT_LEVEL; a #tag stays as it is. */
 export function carryPick(pick: ModelRouterPick | null): ModelRouterPick {
   if (pick?.by === 'tag') {
-    return { ...pick, isCarried: true }
+    return { ...pick, isCarried: true, failure: null }
   }
   if (pick === null || pick.by === 'error' || rank(pick.level) < rank(DEFAULT_LEVEL)) {
-    return { level: DEFAULT_LEVEL, by: 'rated', isCarried: true, why: '' }
+    return { level: DEFAULT_LEVEL, by: 'rated', isCarried: true, why: '', failure: null }
   }
-  return { ...pick, isCarried: true }
+  return { ...pick, isCarried: true, failure: null }
 }
 
-/** A message typed while a turn runs can raise that turn, never lower the work under way; a #tag always counts. */
+/**
+ * A message during a job (typed while a turn runs, or a colleague's note) can
+ * raise the job, never lower it; a #tag always counts.
+ */
 export function midTurnPick(running: ModelRouterPick | null, pick: ModelRouterPick): ModelRouterPick {
-  return running === null || pick.by === 'tag' || rank(pick.level) > rank(running.level) ? pick : running
+  return running === null || pick.by === 'tag' || rank(pick.level) > rank(running.level)
+    ? pick
+    : { ...running, failure: pick.failure }
 }
 
 /**
@@ -176,6 +181,11 @@ export function typedWords(messages: readonly Message[]): string {
   return messages.map(m => m.typed).join('\n')
 }
 
+/** Whether nothing in these messages is the person's own: only colleagues' notes, or nothing at all. */
+export function hasOnlyNotes(messages: readonly Message[]): boolean {
+  return messages.every(m => m.typed === '' && m.cited === '')
+}
+
 /** Origins whose plain text a person typed; any other plain prompt is an event. */
 const PERSON_ORIGINS = ['composer', 'bridge', 'sdk', 'slack-ping']
 
@@ -205,11 +215,6 @@ export function findRequest(prompt: { text: string; origin: string }, transcript
   const queued = delivered(transcript.slice(transcript.findLastIndex(m => m.role === 'assistant') + 1))
   const isEvent = !isWrapped(prompt.text) && !PERSON_ORIGINS.includes(prompt.origin)
   return (isEvent ? queued : [...queued, unwrap(prompt.text)]).filter(m => requestText([m]) !== '')
-}
-
-/** The newest Projects message, read back after a restart lost the pick; empty when there is none. */
-export function lastRequest(transcript: Transcript): Message[] {
-  return delivered(transcript).slice(-1)
 }
 
 /** A session row as the router reads it: its text, and the tool calls it made. */
@@ -276,8 +281,8 @@ export function buildClassifierRequest(
     '- Trouble earlier in the conversation counts only when the new request asks to keep working',
     '  on it. A plain question asked in the middle of trouble is still low or medium.',
     '- When the user confirms a step the assistant said it would act on next (for example',
-    '  "it is live" after "tell me when the repo exists and I will push"), pick the level of',
-    '  that work. An acknowledgement that leaves the assistant nothing to do stays low.',
+    '  "the printer works again" after "once it prints I will make the labels"), pick the',
+    '  level of that work. An acknowledgement that leaves the assistant nothing to do stays low.',
     '- "What is X?" asks for an explanation: medium.',
     '',
     'Reply with one line of JSON and nothing else:',
@@ -324,20 +329,46 @@ export function parseClassifierReply(text: string): { level: ModelRouterRated; w
 export type Outcome = 'passed' | 'failed'
 
 /** A check found in a command: its name without flags, and what else can set the command's exit code. */
-export type Check = { key: string; after: 'nothing' | 'and' | 'other' }
+export type Check = {
+  key: string
+  /** Whether another step runs first and can fail before the check starts (`npm ci && npm test`). */
+  hasStepBefore: boolean
+  after: 'nothing' | 'and' | 'other'
+}
+
+// What only launches a check: variables, a time limit, a virtual screen, uv.
+const LAUNCHERS: readonly RegExp[] = [
+  /^\w+=\S*\s+/,
+  /^timeout\s+(?:-\S+\s+)*\S+\s+/,
+  /^time\s+/,
+  /^xvfb-run\s+(?:(?:-[al]|--auto-servernum|--\S+=\S*)\s+|-\S+\s+\S+\s+)*/,
+  // The word after a flag is its value, unless python or a check starts there.
+  // After --with, --from and --python it always is: `uv run --with pytest python x.py`.
+  /^(?:uvx|uv\s+(?:tool\s+)?run|poetry\s+run)\s+(?:(?:--(?:with[\w-]*|from|python)|-p)\s+\S+\s+|-\S+\s+(?:(?!\S*python|pytest|unittest|pyright|mypy)[^-\s]\S*\s+)?)*/,
+]
+const RUNS_NOTHING = /\s(?:--version|--help|-h|--collect-only|--co)(?=\s|$)/
+
+function withoutLaunchers(part: string): string {
+  const cut = LAUNCHERS.reduce((left, launcher) => left.replace(launcher, ''), part)
+  return cut === part ? part : withoutLaunchers(cut)
+}
 
 /** The check a shell command runs, if one of its parts starts with one; `cat ./check.sh` does not. */
 export function findCheck(command: string): Check | null {
-  // A separator inside quotes does not split the command.
-  const flat = command.trim().replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, q => q.replace(/[|;&\n]/g, '_'))
+  // A separator inside quotes does not split the command, and neither does a line ending in a backslash.
+  const flat = command
+    .trim()
+    .replace(/\\\n\s*/g, ' ')
+    .replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, q => q.replace(/[|;&\s]/g, '_'))
   const parts = flat.split(/(&&|\|\||[|;\n]|(?<!>)&(?!>))/)
   for (let i = 0; i < parts.length; i += 2) {
-    const part = (parts[i] ?? '').trim().replace(/^(?:\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\S+\s+|time\s+)+/, '')
-    if (CHECKS.some(c => c.test(part))) {
+    const part = withoutLaunchers((parts[i] ?? '').trim())
+    if (CHECKS.some(c => c.test(part)) && !RUNS_NOTHING.test(part)) {
       const rest = parts.slice(i + 1).filter((_, n) => n % 2 === 0)
       return {
         // -m and node's --test are part of the name; other flags and redirections are not.
         key: part.split(/\s+/).filter(w => /^(?:-m|--test)$/.test(w) || !/^-|[<>]/.test(w)).join(' '),
+        hasStepBefore: parts[i - 1] === '&&' && !/^\s*cd\s/.test(parts[i - 2] ?? ''),
         after: rest.length === 0 ? 'nothing' : rest.every(s => s === '&&') ? 'and' : 'other',
       }
     }
@@ -345,22 +376,33 @@ export function findCheck(command: string): Check | null {
   return null
 }
 
-const SAYS_FAILED = /\b[1-9]\d* (?:tests? )?(?:fail|errors?\b)|\bfail(?:ed|ures?)?:? [1-9]|\bFAIL(?:ED)?\b|\berror TS\d/
-const SAYS_PASSED = /\b[1-9]\d* (?:tests? )?pass|\bpass(?:ed)?:? [1-9]|^OK\b|\bPASS\b|test result: ok|\b0 errors\b/m
+// Lines about one test that passed: its name can hold any words.
+const ONE_PASSED = /^[ \t]*(?:[✓✔√]|\(pass\)|ok \d|PASS \S|\S+::.* PASSED\b|.* \.\.\. ok$).*$/gm
+const SAYS_FAILED =
+  /^[ \t]*(?:[✗✘✖×✕]|\(fail\)|not ok \d)|\b[1-9]\d* (?:tests? )?(?:fail|errors?\b)|\bfail(?:ed|ures?)?:? [1-9]|\bFAIL(?:ED)?\b|\berror TS\d/m
+const SAYS_PASSED =
+  /\b[1-9]\d* (?:tests? )?pass|\bpass(?:ed)?:? [1-9]|^OK\b|^PASS$|^Success: no issues|test result: ok|\b0 errors\b/m
+// What the Bash tool answers for a command that printed nothing.
+const SILENT = /^(?:\(Bash completed with no output\))?$/
 
 /**
- * Whether a check passed. The command's exit code tells only when nothing
- * after the check can change it: `pytest | tail` always exits with 0. Then the
+ * Whether a check passed. The command's exit code tells only when nothing but
+ * the check can set it: `pytest | tail` always exits with 0. Otherwise the
  * output decides, and null means it does not say.
  */
 export function checkOutcome(check: Check, isError: boolean, text: string): Outcome | null {
-  if (check.after === 'nothing') {
+  if (check.after === 'nothing' && !(isError && check.hasStepBefore)) {
     return isError ? 'failed' : 'passed'
   }
   if (check.after === 'and' && !isError) {
     return 'passed'
   }
-  return SAYS_FAILED.test(text) ? 'failed' : SAYS_PASSED.test(text) ? 'passed' : null
+  // tsc prints errors only.
+  if (/(?:^| )tsc\b/.test(check.key) && SILENT.test(text.trim())) {
+    return 'passed'
+  }
+  const summary = text.replace(ONE_PASSED, '')
+  return SAYS_FAILED.test(summary) ? 'failed' : SAYS_PASSED.test(summary) ? 'passed' : null
 }
 
 const STUCK_AT = 2
@@ -404,7 +446,7 @@ export function routeNote(pick: ModelRouterPick, threadLevel: ModelRouterLevel |
     run === null
       ? `[model-router] Effort for this message: ${pick.level}, or the thread's own setting if that is lower or max (${pick.by}${reason}).`
       : `[model-router] Effort for this message: ${run.level} (${run.why}${reason}). The thread is set to ${threadLevel}.`,
-    pick.by === 'error'
+    pick.failure !== null
       ? 'The rating model failed: tell the user so in one short line of your reply.'
       : 'Mention it only if the user asks about effort or routing.',
     `The router does not choose the model. To force a level the user types ${TAGS} in a message.`,

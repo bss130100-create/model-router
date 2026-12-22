@@ -56,7 +56,9 @@ a question and never picks max itself.
 **Stepping up.** When the same check (`pytest`, `npm test`, `tsc` and so on, see `CHECKS`) fails twice in
 a row, Claude gets a hidden note to find the root cause before it edits again, and the next turn runs
 one level higher, up to the thread's setting and never above xhigh. Once the check passes, the level
-goes back to the rated one. A failing check that hasn't run for two turns is forgotten.
+goes back to the rated one. A failing check that hasn't run for two turns is forgotten. Launchers in
+front of a check (`uv run`, `uvx`, `xvfb-run`, `timeout`) are fine, and so is `| tail` behind it: then the
+router reads the output, because the exit code is the one of `tail`.
 The step waits for the next turn because Claude Code ignores a new effort in the middle of one.
 
 **Tags.** Type `#low`, `#medium`, `#high`, `#xhigh` or `#max` anywhere in a message to force a level. A tag
@@ -65,7 +67,11 @@ start. Only words you typed in this thread count: not a tag Claude wrote, one qu
 thread, one inside backticks, or `page.html#low` in a link.
 
 **Turns you didn't start** (a background task finishing, a PR event, a scheduled wake) and slash commands
-keep the level of your job, at least medium.
+keep the level of your job, at least medium. A note from a colleague (another Claude) can raise that
+level, never lower it, and never ends a tag.
+
+**A restart** of a cloud container loses nothing: the level of your job and the failing checks are stored
+with the conversation.
 
 **A message you type while Claude works** can raise the running turn, but never lowers it. A tag always counts.
 
@@ -75,8 +81,8 @@ for a certain model. Other helpers are left alone.
 **Projects threads.** Messages there arrive wrapped in XML. The router reads your words, a colleague's
 note and Claude's replies, and leaves out the rest. It also rates the hidden message that starts a thread.
 
-If the rating fails (timeout, API error, unreadable answer), the message runs on medium. The status line and
-Claude's reply say so. Your message is never blocked.
+If the rating fails (timeout, API error, unreadable answer), the message runs on medium, or on the running
+turn's level when you typed it during a turn. The status line and Claude's reply say so. Your message is never blocked.
 
 ## The usage meter
 

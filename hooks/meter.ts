@@ -53,8 +53,19 @@ async function append($: EngineInterface, e: TurnCompleteInput, turn: Turn): Pro
   const thread = await $.session.id()
   const file = `${METER_DIR}/${thread}.jsonl`
   const line = await meterLine($, thread, e, turn)
-  const before = (await $.fs.exists(file)) ? await $.fs.read(file) : ''
-  await $.fs.write(file, `${before}${line}\n`)
+  const isNew = await $.fs.stat(file).then(
+    () => false,
+    (err: Error) => {
+      if (/ failed: ENOENT$/.test(err.message)) {
+        return true
+      }
+      throw err
+    },
+  )
+  const before = isNew ? '' : await $.fs.read(file)
+  // A write that fails can leave its file empty, so it never touches the real one.
+  await $.fs.write(`${file}.tmp`, `${before}${line}\n`)
+  await $.fs.rename(`${file}.tmp`, file)
   return ''
 }
 

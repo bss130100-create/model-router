@@ -14,8 +14,8 @@ import {
   findCheck,
   findRequest,
   findTag,
+  hasOnlyNotes,
   isStuck,
-  lastRequest,
   levelFor,
   midTurnPick,
   parseClassifierReply,
@@ -50,8 +50,18 @@ function showStatus($: EngineInterface): void {
   $.ui.status(status + meterStatus)
 }
 
-function failed(why: string): ModelRouterPick {
-  return { level: DEFAULT_LEVEL, by: 'error', isCarried: false, why }
+// Both are kept with the conversation, or a restart of the cloud container
+// would lose them. The last write decides, so every write goes through here.
+async function setPick($: EngineInterface, change: (job: ModelRouterPick | null) => ModelRouterPick | null) {
+  await update($, pick, change, { lasts: 'transcript' })
+}
+
+async function setFailing($: EngineInterface, change: (checks: ModelRouterFailing) => ModelRouterFailing) {
+  await update($, failing, change, { lasts: 'transcript' })
+}
+
+function failed(failure: string): ModelRouterPick {
+  return { level: DEFAULT_LEVEL, by: 'error', isCarried: false, why: '', failure }
 }
 
 /** Asks the rating model which level the request needs. */
@@ -69,7 +79,7 @@ async function rate($: EngineInterface, request: string, rows: readonly SessionR
     return failed(reply.reason)
   }
   try {
-    return { ...parseClassifierReply(reply.text), by: 'rated', isCarried: false }
+    return { ...parseClassifierReply(reply.text), by: 'rated', isCarried: false, failure: null }
   } catch (err) {
     return failed(err instanceof Error ? err.message : String(err))
   }
@@ -84,7 +94,7 @@ async function choose(
   const tag = findTag(typedWords(messages))
   return tag === null
     ? rate($, requestText(messages), rows)
-    : { level: tag, by: 'tag', isCarried: false, why: `#${tag}` }
+    : { level: tag, by: 'tag', isCarried: false, why: `#${tag}`, failure: null }
 }
 
 /** Whether a helper only reads files and runs on the cheap model. */
@@ -111,7 +121,7 @@ async function routeStep($: EngineInterface, e: TurnStepInput): Promise<TurnStep
   }
   const run = levelFor(job, own, turn.isSteppedUp)
   turns.set(MAIN, { ...turn, ...run, ceiling: own })
-  status = `route: ${run.level} (${run.why})${job.by === 'error' ? ` RATING FAILED: ${job.why}` : ''}`
+  status = `route: ${run.level} (${run.why})${job.failure === null ? '' : ` RATING FAILED: ${job.failure}`}`
   showStatus($)
   return { ...e, effort: run.level }
 }
@@ -145,30 +155,31 @@ export const register: Register = on => {
     }
     const isMidTurn = e.turnId !== undefined
     const transcript = await $.session.messages({ as: 'api' })
-    const rows = await $.session.messages()
     const request = e.command === undefined ? findRequest({ text: e.text, origin: e.origin.kind }, transcript) : []
     const job = await read($, pick)
+    const isNote = hasOnlyNotes(request)
 
-    if (request.length === 0) {
+    // A #tag lasts until the person's own next message.
+    if (request.length === 0 || (isNote && job?.by === 'tag')) {
       if (!isMidTurn) {
-        // A restart loses the pick, so read the job back from the transcript.
-        const lost = job === null ? lastRequest(transcript) : []
-        const found = lost.length === 0 ? job : await choose($, lost, rows)
-        await update($, pick, () => carryPick(found))
+        await setPick($, carryPick)
       }
       return next(e)
     }
 
     // The waiting messages are the request, not earlier context.
+    const rows = await $.session.messages()
     const before = rows.slice(0, rows.findLastIndex(r => r.role === 'assistant') + 1)
     const chosen = await choose($, request, before)
-    const result = isMidTurn ? midTurnPick(job, chosen) : chosen
-    await update($, pick, () => result)
+    const running = isMidTurn ? job : isNote && job !== null ? carryPick(job) : null
+    const result = midTurnPick(running, chosen)
+    await setPick($, () => result)
     const isSteppedUp = isMidTurn ? turns.get(MAIN)?.isSteppedUp === true : isStuck(await read($, failing))
     return next({ ...e, context: [...(e.context ?? []), routeNote(result, threadLevel, isSteppedUp)] })
   }).catch(async ($, e, next) => {
-    // Never reuse a stale pick: say so, and let the prompt through.
-    await update($, pick, () => failed('the router broke, see the debug log'))
+    // Say so, and let the prompt through. A new message never runs on the old job's level.
+    const broken = failed('the router broke, see the debug log')
+    await setPick($, job => (e.turnId === undefined ? broken : midTurnPick(job, broken)))
     return next(e)
   })
 
@@ -202,7 +213,7 @@ export const register: Register = on => {
     }
     const before = await read($, failing)
     const after = recordCheck(before, check.key, outcome)
-    await update($, failing, () => after)
+    await setFailing($, () => after)
     if (isStuck(before) && !isStuck(after)) {
       turn.fixed += 1
     }
@@ -225,7 +236,7 @@ export const register: Register = on => {
     }
     turns.delete(loop)
     if (loop === MAIN) {
-      await update($, failing, afterTurn)
+      await setFailing($, afterTurn)
     }
     meterStatus = await writeMeter($, e, turn)
     showStatus($)
@@ -236,8 +247,8 @@ export const register: Register = on => {
     const arg = e.args.trim().toLowerCase()
     if (arg === 'off' || arg === 'on') {
       await update($, isOff, () => arg === 'off')
-      await update($, pick, () => null)
-      await update($, failing, () => ({}))
+      await setPick($, () => null)
+      await setFailing($, () => ({}))
       turns.clear()
       $.ui.status(arg === 'off' ? 'route: off' : undefined)
       return { text: `Model router is now ${arg.toUpperCase()}.` }

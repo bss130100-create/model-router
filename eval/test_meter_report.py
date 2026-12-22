@@ -48,6 +48,16 @@ class ReportTest(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, r'a\.jsonl, line 2'):
                     mr.read(tmp)
 
+    def test_an_empty_file_or_damaged_bytes_stop_it_too(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, 'a.jsonl')
+            open(path, 'w').close()
+            with self.assertRaisesRegex(SystemExit, r'a\.jsonl is empty'):
+                mr.read(tmp)
+            open(path, 'wb').write(json.dumps(line()).encode() + b'\n{"why": "\xff\xfe"}\n')
+            with self.assertRaisesRegex(SystemExit, r'a\.jsonl, line 2'):
+                mr.read(tmp)
+
 
 if __name__ == '__main__':
     unittest.main()

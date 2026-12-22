@@ -20,8 +20,10 @@ export type ModelRouterPick = {
   by: 'rated' | 'tag' | 'error'
   /** Whether the running turn is one the person did not start. */
   isCarried: boolean
-  /** The rating model's reason or the error: shown, never written to the meter. */
+  /** The rating model's reason: shown, never written to the meter. */
   why: string
+  /** Why the newest message could not be rated; null when it was. */
+  failure: string | null
 }
 
 /** Why a turn ran at its level, as the meter writes it. */

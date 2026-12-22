@@ -21,13 +21,15 @@ def read(folder):
     threads = []
     for path in paths:
         turns = []
-        for number, text in enumerate(open(path, encoding='utf-8'), 1):
+        for number, text in enumerate(open(path, 'rb'), 1):
             try:
                 turn = json.loads(text)
                 weight(turn), turn['helper'], turn['level'], turn['why'], turn['checks']['fixed']
             except (ValueError, KeyError, TypeError) as err:
                 sys.exit(f'{path}, line {number} is broken: {err!r}')
             turns.append(turn)
+        if not turns:
+            sys.exit(f'{path} is empty')
         threads.append(turns)
     return threads
 

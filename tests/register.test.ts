@@ -27,6 +27,7 @@ function engine(on: On, ...reply: string[]) {
     agents: [] as { id: string; type: string }[],
     ran: {} as Ran,
     canWrite: true,
+    canStat: true,
     isBroken: false,
   }
   on('command.register', () => ({ value: { command: 'route' } }))
@@ -78,10 +79,23 @@ function engine(on: On, ...reply: string[]) {
       ],
     },
   }))
-  on('fs.exists', (_, e) => ({ value: seen.files !== undefined && (e.path === METER_DIR || e.path in seen.files) }))
+  on('fs.exists', (_, e) => ({ value: seen.files !== undefined && e.path === METER_DIR }))
+  on('fs.stat', (_, e) => {
+    if (seen.canStat && e.path in (seen.files ?? {})) {
+      return { value: { kind: 'file', size: 1, mtimeMs: 0, isLink: false, version: 1 } } as never
+    }
+    return { deny: `$.fs.stat(${e.path}) failed: ${seen.canStat ? 'ENOENT' : 'EIO'}` }
+  })
+  on('fs.rename', (_, e) => {
+    const { [e.from]: text = '', ...rest } = seen.files ?? {}
+    seen.files = { ...rest, [e.to]: text }
+    return { value: undefined } as never
+  })
   on('fs.read', (_, e) => ({ value: seen.files?.[e.path] ?? '' }) as never)
   on('fs.write', (_, e) => {
     if (!seen.canWrite) {
+      // A write that fails can leave the file empty.
+      seen.files = { ...seen.files, [e.path]: '' }
       return { deny: 'disk full' }
     }
     seen.files = { ...seen.files, [e.path]: e.text }
@@ -201,12 +215,23 @@ describe('tags', () => {
     expect(efforts(seen)).toEqual(['max', 'max', 'medium'])
   })
 
-  test('#max is found again after a restart, from the transcript', async ($, on) => {
+  test('the job and the failing checks are kept with the conversation, so a restart does not lose them', async ($, on) => {
+    const writes: string[] = []
+    on('state.set', (_, e, next) => {
+      writes.push(`${e.key}: ${e.lasts}`)
+      return next(e)
+    })
     const seen = engine(on)
-    seen.api.push(said(wake('go #max')), REPLY)
-    await say($, EVENT, undefined, { kind: 'unclassified' })
+    await say($, 'go')
     await step($, 't1')
-    expect(efforts(seen)).toEqual(['max'])
+    await say($, 'deeper #max', 't1')
+    await bash($, seen, 'pytest', FAILS)
+    await end($, 't1')
+    await notify($)
+    await route($, 'off')
+    const kept = writes.filter(w => !w.startsWith('isOff'))
+    expect(kept.length).toBe(7)
+    expect(kept.filter(w => !w.endsWith(': transcript'))).toEqual([])
   })
 
   test("a tag in a colleague's note or a quoted message does not count", async ($, on) => {
@@ -256,6 +281,45 @@ describe('messages during a turn', () => {
     await notify($, 't1')
     await step($, 't1', 1)
     expect(efforts(seen)).toEqual(['low', 'low'])
+  })
+})
+
+describe('notes from a colleague', () => {
+  const note = (text: string) => `<relay from="thread"><note>${text}</note></relay>`
+  const PEER: PromptOrigin = { kind: 'unclassified' }
+
+  test('never end a tag, and are not rated then', async ($, on) => {
+    const seen = engine(on, RATE('xhigh'))
+    for (const tag of ['max', 'low'] as const) {
+      await say($, `plan the garden page #${tag}`)
+      await step($, 't1', 0)
+      await say($, note('The review is ready.'), 't1', PEER)
+      await step($, 't1', 1)
+      await say($, note('The review is ready.'), undefined, PEER)
+      await step($, 't2')
+    }
+    expect(efforts(seen)).toEqual(['max', 'max', 'max', 'low', 'low', 'low'])
+    expect(seen.asked.length).toBe(0)
+  })
+
+  test('can raise the job, never lower it, and run at medium or more', async ($, on) => {
+    const seen = engine(on, RATE('low'), RATE('low'), RATE('high'), RATE('low'))
+    await say($, 'thanks')
+    for (const [turn, text] of [['t1', 'Are you done?'], ['t2', 'Review the import.'], ['t3', 'Are you done?']] as const) {
+      await say($, note(text), undefined, PEER)
+      await step($, turn)
+    }
+    expect(efforts(seen)).toEqual(['medium', 'high', 'high'])
+    expect(seen.status).toEqual(['route: medium (carried)', 'route: high (rated)', 'route: high (carried)'])
+  })
+
+  test("with the person's words beside it, it is a new request", async ($, on) => {
+    const seen = engine(on, RATE('low'))
+    await say($, 'find the random crash #max')
+    seen.api.push(REPLY, said(note('The review is ready.')))
+    await say($, wake('thanks!'), undefined, PEER)
+    await step($, 't1')
+    expect(efforts(seen)).toEqual(['low'])
   })
 })
 
@@ -317,6 +381,22 @@ describe('when the rating fails', () => {
       expect(seen.status.at(-1)).toBe('route: medium (carried)')
     })
   }
+
+  test('during a turn: the job keeps its level, and the status line and Claude say so', async ($, on) => {
+    const seen = engine(on, RATE('high'), 'api-error')
+    await say($, 'find the random crash')
+    await step($, 't1', 0)
+    await say($, 'any news?', 't1')
+    await step($, 't1', 1)
+    expect(efforts(seen)).toEqual(['high', 'high'])
+    expect(seen.status.at(-1)).toBe('route: high (rated) RATING FAILED: api-error')
+    expect(seen.notes[1]).toContain('The rating model failed')
+    seen.isBroken = true
+    await say($, 'any news now?', 't1')
+    await step($, 't1', 2)
+    expect(efforts(seen).at(-1)).toBe('high')
+    expect(seen.status.at(-1)).toContain('RATING FAILED: the router broke')
+  })
 
   test('a router that breaks lets the prompt through at medium', async ($, on) => {
     const seen = engine(on)
@@ -485,6 +565,7 @@ describe('the meter', () => {
 
   test('a failed write shows in the status line and the turn still ends', async ($, on) => {
     const seen = engine(on)
+    seen.files = { [FILE]: '{"turn":"t0"}\n' }
     seen.canWrite = false
     await say($, 'fix the export')
     await step($, 't1')
@@ -495,7 +576,20 @@ describe('the meter', () => {
     await step($, 't2')
     await end($, 't2')
     expect(seen.status.at(-1)).toBe('route: medium (carried)')
-    expect(lines(seen.files).length).toBe(1)
+    // The lines from before the failure are still there, and nothing else is.
+    expect(lines(seen.files).map(l => l.turn)).toEqual(['t0', 't2'])
+    expect(Object.keys(seen.files ?? {})).toEqual([FILE])
+  })
+
+  test('a file it cannot look at is not taken for a new one', async ($, on) => {
+    const seen = engine(on)
+    seen.files = { [FILE]: '{"turn":"t0"}\n' }
+    seen.canStat = false
+    await say($, 'fix the export')
+    await step($, 't1')
+    await end($, 't1')
+    expect(seen.status.at(-1)).toContain('METER FAILED: ')
+    expect(lines(seen.files)).toEqual([{ turn: 't0' }])
   })
 })
 

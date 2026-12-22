@@ -32,10 +32,11 @@ export const DEFAULT_LEVEL: ModelRouterRated = 'medium'
 export const READ_ONLY_AGENTS: readonly string[] = ['Explore']
 export const HELPER: { model: string; effort: ModelRouterLevel } = { model: 'claude-haiku-5-5', effort: 'low' }
 
-// Commands that count as a check, matched at the start of a command. When the
+// Commands that count as a check, matched at the start of a command, after what
+// only launches it (`timeout 60`, `xvfb-run -a`, `uv run --with x`). When the
 // same one fails twice, the next turn runs one level higher.
 export const CHECKS: readonly RegExp[] = [
-  /^(?:(?:uv|poetry) run )?(?:python3? -m )?(?:pytest|unittest|pyright|mypy)\b/,
+  /^(?:[\w./-]*\/)?(?:python[\d.]* (?:-[^m\s]\S* (?:[^-\s]\S* )?)*-m )?(?:pytest|unittest|pyright|mypy)(?![\w-])/,
   /^(?:npx |bunx |pnpm exec )?(?:jest|vitest|tsc|playwright test)\b/,
   /^(?:npm|pnpm|yarn|bun) (?:run )?test\b/,
   /^(?:go|cargo|dotnet|flutter|make|claude plugin|node --) ?test\b/,

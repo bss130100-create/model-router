@@ -1,29 +1,442 @@
 [
  {
   "id": "S1",
-  "where": "app thread",
+  "where": "made up",
   "text": "thanks, that works",
-  "ideal": "trivial",
-  "ok": ["trivial", "simple"],
+  "ideal": "low",
+  "ok": [
+   "low"
+  ],
   "delivery": "wake",
   "context": [
-   {"role": "user", "text": "make the window bigger"},
-   {"role": "assistant", "text": "Done: the window now opens at 1600x900."}
+   {
+    "role": "user",
+    "text": "make the window bigger"
+   },
+   {
+    "role": "assistant",
+    "text": "Done: the window now opens at 1600x900."
+   }
   ],
-  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T11:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">thanks, that works</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">thanks, that works</message>\n    </thread>\n  </project>\n</wake>\n",
   "thread_rows": [
-   {"role": "user", "text": "<wake reason=\"mention\" current-time=\"2026-10-25T11:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">make the window bigger</message>\n    </thread>\n  </project>\n</wake>\n"},
-   {"role": "assistant", "text": "", "toolUses": [{"tool": "mcp__hearthbot__post_message", "input": {"text": "Done: the window now opens at 1600x900."}}]},
-   {"role": "user", "text": ""}
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">make the window bigger</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "Done: the window now opens at 1600x900."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
   ]
  },
  {
   "id": "S2",
-  "where": "chat",
+  "where": "made up",
   "text": "what is a subnet mask?",
-  "ideal": "simple",
-  "ok": ["simple", "standard"],
-  "delivery": "none",
-  "context": []
+  "ideal": "medium",
+  "ok": [
+   "medium"
+  ],
+  "delivery": "wake",
+  "context": [],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">what is a subnet mask?</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": []
+ },
+ {
+  "id": "S3",
+  "where": "made up",
+  "text": "add a button that exports the table as CSV, with tests",
+  "ideal": "medium",
+  "ok": [
+   "medium"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "assistant",
+    "text": "The table view is finished and all tests pass."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">add a button that exports the table as CSV, with tests</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "The table view is finished and all tests pass."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S4",
+  "where": "made up",
+  "text": "review the code of the login module before we ship it",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "assistant",
+    "text": "The login module is built. 42 tests pass."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">review the code of the login module before we ship it</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "The login module is built. 42 tests pass."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S5",
+  "where": "made up",
+  "text": "make a plan for moving the app from SQLite to Postgres, no code yet",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "user",
+    "text": "the database gets slow with 10 users"
+   },
+   {
+    "role": "assistant",
+    "text": "SQLite locks the whole file on each write. Postgres would fix that."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">make a plan for moving the app from SQLite to Postgres, no code yet</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">the database gets slow with 10 users</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "SQLite locks the whole file on each write. Postgres would fix that."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S6",
+  "where": "made up",
+  "text": "write the test cases for the import screen",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "assistant",
+    "text": "The import screen now reads CSV and Excel files."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">write the test cases for the import screen</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "The import screen now reads CSV and Excel files."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S7",
+  "where": "made up",
+  "text": "compare Electron, Tauri and PyInstaller for this app and recommend one",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">compare Electron, Tauri and PyInstaller for this app and recommend one</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": []
+ },
+ {
+  "id": "S8",
+  "where": "made up",
+  "text": "the app freezes sometimes after an hour or so, no idea why. find out what causes it",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "assistant",
+    "text": "Version 1.4 is installed."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">the app freezes sometimes after an hour or so, no idea why. find out what causes it</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "Version 1.4 is installed."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S9",
+  "where": "made up",
+  "text": "still crashes, same error as before",
+  "ideal": "xhigh",
+  "ok": [
+   "xhigh"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "user",
+    "text": "the app crashes when I open a big file"
+   },
+   {
+    "role": "assistant",
+    "text": "Fixed: it now reads the file in parts. Please try again."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">still crashes, same error as before</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">the app crashes when I open a big file</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "Fixed: it now reads the file in parts. Please try again."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S10",
+  "where": "made up",
+  "text": "nope, the timeout is still there after your second fix",
+  "ideal": "xhigh",
+  "ok": [
+   "xhigh"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "user",
+    "text": "the upload times out"
+   },
+   {
+    "role": "assistant",
+    "text": "I raised the limit to 60 seconds. Try it now."
+   },
+   {
+    "role": "user",
+    "text": "still times out"
+   },
+   {
+    "role": "assistant",
+    "text": "The proxy had its own limit. I raised that too."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">nope, the timeout is still there after your second fix</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">the upload times out</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "I raised the limit to 60 seconds. Try it now."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">still times out</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "The proxy had its own limit. I raised that too."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S11",
+  "where": "made up",
+  "text": "yes, go ahead",
+  "ideal": "medium",
+  "ok": [
+   "medium"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "user",
+    "text": "can the list be sorted by date?"
+   },
+   {
+    "role": "assistant",
+    "text": "Yes. I would add a sort button above the list, with tests. Shall I build it?"
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">yes, go ahead</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "user",
+    "text": "<wake reason=\"mention\" current-time=\"2026-10-25T10:10:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_y\" mention=\"true\">can the list be sorted by date?</message>\n    </thread>\n  </project>\n</wake>\n"
+   },
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "Yes. I would add a sort button above the list, with tests. Shall I build it?"
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
+ },
+ {
+  "id": "S12",
+  "where": "made up",
+  "text": "check that nobody can read another user's files through the download link",
+  "ideal": "high",
+  "ok": [
+   "high"
+  ],
+  "delivery": "wake",
+  "context": [
+   {
+    "role": "assistant",
+    "text": "The download link is live: /files/<id>."
+   }
+  ],
+  "thread_prompt": "<wake reason=\"mention\" current-time=\"2026-10-25T10:15:00Z\">\n  <project id=\"chan_x\" name=\"Example\" type=\"project\">\n    <thread ts=\"cmsg_root\">\n      <message trigger=\"true\" from=\"human\" trust=\"principal\" author=\"Sam\" id=\"cmsg_x\" mention=\"true\">check that nobody can read another user's files through the download link</message>\n    </thread>\n  </project>\n</wake>\n",
+  "thread_rows": [
+   {
+    "role": "assistant",
+    "text": "",
+    "toolUses": [
+     {
+      "tool": "mcp__hearthbot__post_message",
+      "input": {
+       "text": "The download link is live: /files/<id>."
+      }
+     }
+    ]
+   },
+   {
+    "role": "user",
+    "text": ""
+   }
+  ]
  }
 ]

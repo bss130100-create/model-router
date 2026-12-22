@@ -1,52 +1,62 @@
 import { atom, read, update } from 'claude-code'
 import type { EngineInterface, Register, TurnStepInput } from 'claude-code'
 
-import type { ModelRouterDecision, ModelRouterTurnLock } from '../types'
-import { AUTO_TIER_CAP, CARRY_FLOOR, CLASSIFIER, MODEL, ON_CLASSIFIER_ERROR, TIERS } from './rules'
+import type { ModelRouterFailing, ModelRouterLevel, ModelRouterPick } from '../types'
+import { writeMeter } from './meter'
+import type { Turn } from './meter'
 import {
-  answerHeld,
-  batchStart,
+  ROOT_CAUSE_NOTE,
+  afterTurn,
   buildClassifierRequest,
-  capAutoTier,
   carryPick,
-  decide,
+  checkOutcome,
   describeRouter,
-  extractRequest,
-  findHeldQuestion,
+  findCheck,
+  findRequest,
   findTag,
-  holdForAnswer,
-  isWrapped,
-  label,
+  isStuck,
+  lastRequest,
+  levelFor,
+  midTurnPick,
   parseClassifierReply,
   prepareClassifierInput,
-  readAnswer,
+  recordCheck,
+  requestText,
   routeNote,
-  unroutedBatch,
-  unwrap,
+  typedWords,
   validateConfig,
 } from './route'
-import type { SessionRow } from './route'
+import type { Message, SessionRow } from './route'
+import { CLASSIFIER, DEFAULT_LEVEL, HELPER, LEVELS, READ_ONLY_AGENTS } from './rules'
 
 // Change a shape tag when that value's fields change: it declines what an
 // earlier version stored, which outlives a reload.
-const last = atom({ plugin: 'model-router', key: 'last' } as const, null as ModelRouterDecision | null, {
-  shape: 'decision-7',
+const pick = atom({ plugin: 'model-router', key: 'pick' } as const, null as ModelRouterPick | null, { shape: 'pick-1' })
+const failing = atom({ plugin: 'model-router', key: 'failing' } as const, {} as ModelRouterFailing, {
+  shape: 'failing-1',
 })
-const lock = atom({ plugin: 'model-router', key: 'lock' } as const, null as ModelRouterTurnLock | null, {
-  shape: 'lock-7',
-})
-// The transcript's row count when `last` was picked, so a start-up batch is routed once.
-const routedAt = atom({ plugin: 'model-router', key: 'routedAt' } as const, -1)
 const isOff = atom({ plugin: 'model-router', key: 'isOff' } as const, false)
 
-/** Asks the classifier model which tier the prompt needs. */
-async function classify(
-  $: EngineInterface,
-  text: string,
-  rows: readonly SessionRow[],
-): Promise<ModelRouterDecision> {
-  const input = prepareClassifierInput(text, rows, CLASSIFIER.contextMessages)
-  const ask = buildClassifierRequest(input.prompt, input.context, TIERS)
+const MAIN = 'main'
+
+// The turns running now, by loop: the main conversation or a helper's id.
+const turns = new Map<string, Turn & { isSteppedUp: boolean }>()
+// The thread's own setting. Only a model request carries it, so it is not known before the first one.
+let threadLevel: ModelRouterLevel | null = null
+let status = 'none yet'
+let meterStatus = ''
+
+function showStatus($: EngineInterface): void {
+  $.ui.status(status + meterStatus)
+}
+
+function failed(why: string): ModelRouterPick {
+  return { level: DEFAULT_LEVEL, by: 'error', isCarried: false, why }
+}
+
+/** Asks the rating model which level the request needs. */
+async function rate($: EngineInterface, request: string, rows: readonly SessionRow[]): Promise<ModelRouterPick> {
+  const ask = buildClassifierRequest(request, prepareClassifierInput(rows, CLASSIFIER.contextMessages), LEVELS)
   const reply = await $.model.complete({
     model: CLASSIFIER.model,
     effort: CLASSIFIER.effort,
@@ -56,155 +66,185 @@ async function classify(
     prompt: ask.prompt,
   })
   if (!reply.isAnswered) {
-    return failed($, reply.reason)
+    return failed(reply.reason)
   }
   try {
-    const { tier, why } = parseClassifierReply(reply.text)
-    return decide(tier, 'classifier', why, TIERS)
+    return { ...parseClassifierReply(reply.text), by: 'rated', isCarried: false }
   } catch (err) {
-    return failed($, err instanceof Error ? err.message : String(err))
+    return failed(err instanceof Error ? err.message : String(err))
   }
 }
 
-/** The classifier's tier; above AUTO_TIER_CAP the work waits for the person's yes or no. */
-async function pick($: EngineInterface, text: string, rows: readonly SessionRow[]): Promise<ModelRouterDecision> {
-  return holdForAnswer(capAutoTier(await classify($, text, rows), AUTO_TIER_CAP, TIERS), TIERS)
+/** The level for a request: the person's own #tag, or else the rating. */
+async function choose(
+  $: EngineInterface,
+  messages: readonly Message[],
+  rows: readonly SessionRow[],
+): Promise<ModelRouterPick> {
+  const tag = findTag(typedWords(messages))
+  return tag === null
+    ? rate($, requestText(messages), rows)
+    : { level: tag, by: 'tag', isCarried: false, why: `#${tag}` }
 }
 
-/**
- * The tier for a prompt. Only the person's own words can force a tier or
- * answer the router's question: a #max or "yes" that Claude wrote, relayed or
- * quoted in a note, must not. A #tag wins, then a yes or no to the question
- * Claude last asked (read from the transcript), then the classifier.
- */
-async function choose($: EngineInterface, text: string, rows: readonly SessionRow[]): Promise<ModelRouterDecision> {
-  const words = unwrap(text).words
-  const tag = findTag(words)
-  if (tag !== null) {
-    return decide(tag, 'tag', `#${tag} tag`, TIERS)
-  }
-  const answer = readAnswer(words)
-  const held = answer === null ? null : findHeldQuestion(rows)
-  if (answer !== null && held !== null) {
-    return answerHeld(held.recommended, answer, held.cap, TIERS)
-  }
-  return pick($, text, rows)
+/** Whether a helper only reads files and runs on the cheap model. */
+async function isCheapHelper($: EngineInterface, e: TurnStepInput): Promise<boolean> {
+  const helper = (await $.agent.list()).find(a => a.id === e.agentId)
+  return helper !== undefined && READ_ONLY_AGENTS.includes(helper.type) && e.model.includes('haiku')
 }
 
-/** The route a turn the person did not start carries: their last pick, between CARRY_FLOOR and AUTO_TIER_CAP. */
-async function carry($: EngineInterface): Promise<void> {
-  const carried = carryPick(await read($, last), CARRY_FLOOR, AUTO_TIER_CAP, TIERS)
-  await update($, last, () => carried)
-  $.ui.status(label(carried))
-}
-
-/** The declared error tier, said out loud: never a silent fallback. */
-function failed($: EngineInterface, why: string): ModelRouterDecision {
-  $.ui.toast(`model-router: classifier failed (${why}); using ${ON_CLASSIFIER_ERROR}`)
-  return decide(ON_CLASSIFIER_ERROR, 'error', why, TIERS)
-}
-
-/** The step with the turn's locked route applied, or as it came when there is none. */
+/** The main conversation's request at the level the router picked. */
 async function routeStep($: EngineInterface, e: TurnStepInput): Promise<TurnStepInput> {
-  if (await read($, isOff)) {
+  const own = typeof e.effort === 'string' ? e.effort : null
+  threadLevel = own
+  const running = turns.get(MAIN)
+  // A level written after a tool result has no effect until the next turn,
+  // so a step up is decided once, when the turn starts.
+  const turn =
+    running?.turnId === e.turnId
+      ? running
+      : { turnId: e.turnId, passed: 0, failed: 0, fixed: 0, isSteppedUp: isStuck(await read($, failing)) }
+  const job = await read($, pick)
+  if (job === null || own === null) {
+    turns.set(MAIN, { ...turn, level: own, ceiling: own, why: 'thread' })
     return e
   }
-  let locked = await read($, lock)
-  if (locked === null || locked.turnId !== e.turnId) {
-    const decision = await read($, last)
-    if (decision === null) {
-      return e
-    }
-    locked = { turnId: e.turnId, decision }
-    await update($, lock, () => locked)
-    await update($, last, d => (d === null ? null : { ...d, ran: true }))
-  }
-  return { ...e, model: locked.decision.model, effort: locked.decision.effort }
+  const run = levelFor(job, own, turn.isSteppedUp)
+  turns.set(MAIN, { ...turn, ...run, ceiling: own })
+  status = `route: ${run.level} (${run.why})${job.by === 'error' ? ` RATING FAILED: ${job.why}` : ''}`
+  showStatus($)
+  return { ...e, effort: run.level }
+}
+
+async function helperStep($: EngineInterface, e: TurnStepInput, agentId: string): Promise<TurnStepInput> {
+  const own = typeof e.effort === 'string' ? e.effort : null
+  const level = own !== null && (await isCheapHelper($, e)) ? HELPER.effort : own
+  const running = turns.get(agentId)
+  const counts = running?.turnId === e.turnId ? running : { passed: 0, failed: 0, fixed: 0 }
+  turns.set(agentId, { ...counts, turnId: e.turnId, level, ceiling: null, why: null, isSteppedUp: false })
+  return level === own || level === null ? e : { ...e, effort: level }
 }
 
 export const register: Register = on => {
   // Fail fast: a broken rules.ts stops the mod from loading, with the reason.
-  validateConfig(TIERS, MODEL, CLASSIFIER, ON_CLASSIFIER_ERROR, AUTO_TIER_CAP, CARRY_FLOOR)
+  validateConfig(LEVELS, CLASSIFIER)
 
   on('session.start', async ($, e, next) => {
     await $.command.register({
       name: 'route',
-      description: 'Model router: show tiers and last pick; /route off or /route on',
+      description: 'Model router: show the levels and the last turn; /route off or /route on',
     })
     return next(e)
   })
 
-  // 1. Understand each prompt you send and pick a tier.
-  // Slash commands, background-task notifications and system events (a
-  // wrapped prompt with neither the person's words nor a note) carry the last
-  // pick, unless the turn's start-up batch holds words no prompt routed.
-  // A Projects relay comes as a task notification, so a notification counts
-  // when it is a wake or relay with words in it.
+  // 1. Rate what the person asked. An event (a background task, a scheduled
+  // wake) or a slash command keeps the level of their job.
   on('prompt.submit', async ($, e, next) => {
     if (await read($, isOff)) {
       return next(e)
     }
-    if (e.command !== undefined) {
-      await carry($)
-      return next(e)
-    }
+    const isMidTurn = e.turnId !== undefined
+    const transcript = await $.session.messages({ as: 'api' })
     const rows = await $.session.messages()
-    const isYours =
-      (e.origin.kind !== 'task-notification' || isWrapped(e.text)) && extractRequest(e.text).trim() !== ''
-    const text = isYours ? e.text : unroutedBatch(rows, await read($, routedAt))
-    if (text === '') {
-      await carry($)
+    const request = e.command === undefined ? findRequest({ text: e.text, origin: e.origin.kind }, transcript) : []
+    const job = await read($, pick)
+
+    if (request.length === 0) {
+      if (!isMidTurn) {
+        // A restart loses the pick, so read the job back from the transcript.
+        const lost = job === null ? lastRequest(transcript) : []
+        const found = lost.length === 0 ? job : await choose($, lost, rows)
+        await update($, pick, () => carryPick(found))
+      }
       return next(e)
     }
-    // A batch's words are not in the rows the classifier reads as earlier context.
-    const decision = await choose($, text, isYours ? rows : rows.slice(0, batchStart(rows)))
-    await update($, last, () => decision)
-    await update($, routedAt, () => rows.length)
-    $.ui.status(label(decision))
-    // Tell the answering model its route, so in any session (Projects threads
-    // included, where /route cannot run) you can ask "which route are you on?".
-    const note = routeNote(decision, e.turnId !== undefined, AUTO_TIER_CAP)
-    return next({ ...e, context: [...(e.context ?? []), note] })
+
+    // The waiting messages are the request, not earlier context.
+    const before = rows.slice(0, rows.findLastIndex(r => r.role === 'assistant') + 1)
+    const chosen = await choose($, request, before)
+    const result = isMidTurn ? midTurnPick(job, chosen) : chosen
+    await update($, pick, () => result)
+    const isSteppedUp = isMidTurn ? turns.get(MAIN)?.isSteppedUp === true : isStuck(await read($, failing))
+    return next({ ...e, context: [...(e.context ?? []), routeNote(result, threadLevel, isSteppedUp)] })
   }).catch(async ($, e, next) => {
-    // Never reuse a stale pick: clear it, say so, and let the prompt through.
-    await update($, last, () => null)
-    $.ui.status('route: FAILED, using your /model setting')
+    // Never reuse a stale pick: say so, and let the prompt through.
+    await update($, pick, () => failed('the router broke, see the debug log'))
     return next(e)
   })
 
-  // 2. Apply it to every model request of the main conversation's turn.
-  // The route is locked at the turn's first request, so a message typed
-  // mid-turn changes the next turn, never the one running.
+  // 2. Apply it to every request.
   on('turn.step', async function* ($, e, next) {
-    if (e.agentId !== undefined) {
+    if (await read($, isOff)) {
       return yield* next(e)
     }
-    return yield* next(await routeStep($, e))
+    return yield* next(e.agentId === undefined ? await routeStep($, e) : await helperStep($, e, e.agentId))
+  })
+
+  // 3. Watch the checks. The same one failing twice gets the root-cause note
+  // now and one level more on the next turn.
+  on('tool.call', { tool: 'Bash' }, async ($, e, next) => {
+    const ran = await next(e)
+    const turn = turns.get(e.agentId ?? MAIN)
+    const check = findCheck(e.command)
+    if (check === null || turn === undefined || ran.deny !== undefined) {
+      return ran
+    }
+    if (ran.isError !== true && ran.result.backgroundTaskId !== undefined) {
+      return ran
+    }
+    const outcome = checkOutcome(check, ran.isError === true, ran.text ?? '')
+    if (outcome === null) {
+      return ran
+    }
+    turn[outcome] += 1
+    if (e.agentId !== undefined) {
+      return ran
+    }
+    const before = await read($, failing)
+    const after = recordCheck(before, check.key, outcome)
+    await update($, failing, () => after)
+    if (isStuck(before) && !isStuck(after)) {
+      turn.fixed += 1
+    }
+    return !isStuck(before) && isStuck(after) ? { ...ran, context: [...(ran.context ?? []), ROOT_CAUSE_NOTE] } : ran
+  })
+
+  // 4. Read-only helpers run on a cheap model.
+  on('agent.spawn', async ($, e, next) => {
+    const isCheap = READ_ONLY_AGENTS.includes(e.subagentType) && e.model === undefined && e.resume === undefined
+    return next(isCheap && !(await read($, isOff)) ? { ...e, model: HELPER.model } : e)
+  })
+
+  // 5. Write the meter's line.
+  on('turn.complete', async ($, e, next) => {
+    const done = await next(e)
+    const loop = e.agentId ?? MAIN
+    const turn = turns.get(loop)
+    if (turn?.turnId !== e.turnId) {
+      return done
+    }
+    turns.delete(loop)
+    if (loop === MAIN) {
+      await update($, failing, afterTurn)
+    }
+    meterStatus = await writeMeter($, e, turn)
+    showStatus($)
+    return done
   })
 
   on('command.run', { command: 'route' }, async ($, e) => {
     const arg = e.args.trim().toLowerCase()
     if (arg === 'off' || arg === 'on') {
       await update($, isOff, () => arg === 'off')
-      await update($, last, () => null)
-      await update($, lock, () => null)
-      await update($, routedAt, () => -1)
+      await update($, pick, () => null)
+      await update($, failing, () => ({}))
+      turns.clear()
       $.ui.status(arg === 'off' ? 'route: off' : undefined)
       return { text: `Model router is now ${arg.toUpperCase()}.` }
     }
     if (arg !== '') {
       return { text: `Unknown option "${e.args.trim()}". Use /route, /route off or /route on.` }
     }
-    return {
-      text: describeRouter(
-        await read($, isOff),
-        await read($, last),
-        TIERS,
-        MODEL,
-        CLASSIFIER,
-        ON_CLASSIFIER_ERROR,
-        AUTO_TIER_CAP,
-      ),
-    }
+    return { text: describeRouter(await read($, isOff), status, LEVELS, CLASSIFIER) }
   })
 }

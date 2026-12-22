@@ -2,15 +2,15 @@
 // run_eval.py copies the repo's hooks/route.ts, hooks/rules.ts and types next to this file first.
 import type { EngineInterface, Register } from 'claude-code'
 
-import { AUTO_TIER_CAP, CLASSIFIER, TIERS } from './rules'
-import { buildClassifierRequest, capAutoTier, decide, parseClassifierReply, prepareClassifierInput } from './route'
+import { CLASSIFIER, LEVELS } from './rules'
+import { buildClassifierRequest, parseClassifierReply, prepareClassifierInput, requestText, unwrap } from './route'
 import type { SessionRow } from './route'
 
 type Job = { id: string; mode: 'context' | 'thread'; run: number; prompt: string; rows: SessionRow[] }
 
 async function classify($: EngineInterface, job: Job) {
-  const input = prepareClassifierInput(job.prompt, job.rows, CLASSIFIER.contextMessages)
-  const ask = buildClassifierRequest(input.prompt, input.context, TIERS)
+  const context = prepareClassifierInput(job.rows, CLASSIFIER.contextMessages)
+  const ask = buildClassifierRequest(requestText([unwrap(job.prompt)]), context, LEVELS)
   const started = Date.now()
   const call = () =>
     $.model.complete({
@@ -29,10 +29,7 @@ async function classify($: EngineInterface, job: Job) {
     return { ...base, ok: false, error: reply.reason }
   }
   try {
-    const { tier, why } = parseClassifierReply(reply.text)
-    // The tier that does the work by default: above AUTO_TIER_CAP the router asks, and a no runs the cap.
-    const ran = capAutoTier(decide(tier, 'classifier', why, TIERS), AUTO_TIER_CAP, TIERS)
-    return { ...base, ok: true, classified: tier, tier: ran.tier, recommended: ran.recommended, why }
+    return { ...base, ok: true, ...parseClassifierReply(reply.text) }
   } catch (err) {
     return { ...base, ok: false, error: err instanceof Error ? err.message : String(err), raw: reply.text }
   }

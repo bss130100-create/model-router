@@ -1,51 +1,40 @@
-export type ModelRouterEffort = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+/** How hard Claude thinks, from cheapest to most thorough. */
+export type ModelRouterLevel = 'low' | 'medium' | 'high' | 'xhigh' | 'max'
 
-/** How demanding a request is, from cheapest to most thorough. */
-export type ModelRouterTier = 'trivial' | 'simple' | 'standard' | 'hard' | 'max'
+/** The levels the rating model picks from. Max runs only when the person asks for it. */
+export type ModelRouterRated = Exclude<ModelRouterLevel, 'max'>
 
-/** A model alias (opus, sonnet, haiku) or a full model id, plus an effort level. */
-export type ModelRouterRoute = { model: string; effort: ModelRouterEffort }
-
-/** One tier: its effort (every tier runs on the router's one model), and the guide the classifier reads to pick it. */
-export type ModelRouterTierSpec = { effort: ModelRouterEffort; guide: string }
-
-/** The model that reads each prompt and picks a tier. */
+/** The model that reads each message and rates it. */
 export type ModelRouterClassifier = {
   model: string
-  effort: ModelRouterEffort
+  effort: ModelRouterLevel
   timeoutMs: number
   /** How many earlier messages it reads, so "yes, do it" is understood. */
   contextMessages: number
 }
 
-/**
- * What the router picked for a prompt and why. `source` says who picked the
- * tier: a #tag you typed, the classifier, the declared error tier, your
- * yes or no to a recommendation, or `carry` (a turn you did not start, with
- * no pick of yours to carry).
- */
-export type ModelRouterDecision = ModelRouterRoute & {
-  tier: ModelRouterTier
-  source: 'tag' | 'classifier' | 'error' | 'answer' | 'carry'
+/** The level of the job the person asked for. */
+export type ModelRouterPick = {
+  level: ModelRouterLevel
+  /** Rated by the model, forced with a #tag, or used because the rating failed. */
+  by: 'rated' | 'tag' | 'error'
+  /** Whether the running turn is one the person did not start. */
+  isCarried: boolean
+  /** The rating model's reason or the error: shown, never written to the meter. */
   why: string
-  /**
-   * A higher tier the router recommends. While set, the work waits: the turn
-   * only asks you, and your yes or no on the next message decides the route.
-   */
-  recommended: ModelRouterTier | null
-  /** Whether a turn has run on this pick yet; one typed mid-turn has not, and carries whole to the next turn. */
-  ran: boolean
 }
 
-/** The route locked in for one turn, so a turn never changes model halfway. */
-export type ModelRouterTurnLock = { turnId: string; decision: ModelRouterDecision }
+/** Why a turn ran at its level, as the meter writes it. */
+export type ModelRouterWhy = 'rated' | 'tag' | 'stepped up' | 'thread' | 'carried' | 'error'
+
+/** Each failing check: how often it failed in a row, and how many turns ended since it last ran. */
+export type ModelRouterFailing = Record<string, { fails: number; idle: number }>
 
 declare module 'claude-code' {
   interface PluginState {
     'model-router': {
-      last: Shaped<ModelRouterDecision | null>
-      lock: Shaped<ModelRouterTurnLock | null>
-      routedAt: number
+      pick: Shaped<ModelRouterPick | null>
+      failing: Shaped<ModelRouterFailing>
       isOff: boolean
     }
   }

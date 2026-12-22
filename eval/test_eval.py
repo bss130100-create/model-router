@@ -3,8 +3,8 @@ import json, os, sys, unittest
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import run_eval as ev
 
-CASES = [{'id': 'X1', 'text': 'thanks', 'ideal': 'trivial', 'ok': ['trivial', 'simple'], 'context': []},
-         {'id': 'X2', 'text': 'build it', 'ideal': 'standard', 'ok': ['standard', 'hard'], 'context': [],
+CASES = [{'id': 'X1', 'text': 'thanks', 'ideal': 'low', 'ok': ['low'], 'context': []},
+         {'id': 'X2', 'text': 'build it', 'ideal': 'medium', 'ok': ['medium', 'high'], 'context': [],
           'thread_prompt': '<wake>build it</wake>', 'thread_rows': [{'role': 'assistant', 'text': ''}]}]
 
 
@@ -15,48 +15,26 @@ class EvalTest(unittest.TestCase):
         self.assertEqual(sum(j['mode'] == 'thread' for j in jobs), 2)
 
     def test_verdicts(self):
-        self.assertEqual(ev.verdict('simple', CASES[0]), 'ok')
-        self.assertEqual(ev.verdict('standard', CASES[0]), 'over')
-        self.assertEqual(ev.verdict('simple', CASES[1]), 'under')
+        self.assertEqual(ev.verdict('low', CASES[0]), 'ok')
+        self.assertEqual(ev.verdict('medium', CASES[0]), 'over')
+        self.assertEqual(ev.verdict('low', CASES[1]), 'under')
 
     def test_score_counts_and_lists_misses(self):
-        results = [{'id': 'X1', 'mode': 'context', 'run': 1, 'ok': True, 'classified': 'trivial', 'tier': 'trivial',
-                    'recommended': None, 'why': 'a'},
-                   {'id': 'X2', 'mode': 'thread', 'run': 1, 'ok': True, 'classified': 'max', 'tier': 'max',
-                    'recommended': None, 'why': 'b'}]
+        results = [{'id': 'X1', 'mode': 'context', 'run': 1, 'ok': True, 'level': 'low', 'why': 'a'},
+                   {'id': 'X1', 'mode': 'context', 'run': 2, 'ok': False, 'error': 'timeout'},
+                   {'id': 'X2', 'mode': 'thread', 'run': 1, 'ok': True, 'level': 'xhigh', 'why': 'b'}]
         tally, misses = ev.score(CASES, results)
-        self.assertEqual(tally['context']['ok'], 1)
-        self.assertEqual(tally['thread']['over'], 1)
-        self.assertEqual(len(misses), 1)
-
-    def test_a_needless_max_recommendation_is_a_stall_whatever_runs_after(self):
-        results = [{'id': 'X2', 'mode': 'thread', 'run': 1, 'ok': True, 'classified': 'max', 'tier': 'hard',
-                    'recommended': 'max', 'why': 'big build'}]
-        tally, misses = ev.score(CASES, results)
-        self.assertEqual(tally['thread']['ok'], 0)
-        self.assertEqual(tally['thread']['stall'], 1)
-        self.assertEqual(tally['thread']['recommended'], 1)
-        self.assertEqual(len(misses), 1)
-
-    def test_a_recommendation_the_case_accepts_is_ok(self):
-        case = dict(CASES[1], ok=['hard', 'max'])
-        self.assertEqual(ev.verdict('hard', case, 'max'), 'ok')
-
-    def test_a_failed_call_is_a_miss_not_a_crash(self):
-        results = [{'id': 'X1', 'mode': 'context', 'run': 1, 'ok': False, 'error': 'timeout'},
-                   {'id': 'X1', 'mode': 'context', 'run': 2, 'ok': True, 'classified': 'trivial', 'tier': 'trivial',
-                    'recommended': None, 'why': 'a'}]
-        tally, misses = ev.score(CASES, results)
-        self.assertEqual(tally['context']['failed'], 1)
-        self.assertEqual(tally['context']['ok'], 1)
-        self.assertEqual(len(misses), 1)
+        self.assertEqual(tally['context'], {'ok': 1, 'failed': 1})
+        self.assertEqual(tally['thread'], {'over': 1})
+        self.assertEqual(len(misses), 2)
         self.assertIn('timeout', misses[0])
 
-    def test_sample_cases_file_is_consistent(self):
+    def test_sample_cases_are_consistent_and_cover_every_level(self):
         cases = json.load(open(os.path.join(ev.HERE, 'sample-cases.json')))
         for c in cases:
             self.assertIn(c['ideal'], c['ok'], c['id'])
             self.assertTrue(set(c['ok']) <= set(ev.ORDER), c['id'])
+        self.assertEqual({c['ideal'] for c in cases}, set(ev.ORDER))
 
 
 if __name__ == '__main__':

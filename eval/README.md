@@ -1,48 +1,40 @@
-# Router eval
+# Rating eval
 
-Mihai's 33 real prompts from the SW Engineer project, each with the tier chosen **before** any run
-(`ideal`) and the tiers that count as acceptable (`ok`). It measures the classifier, not the model.
+Real messages, each with the level chosen **before** any run (`ideal`) and the levels that count as
+right (`ok`). It measures the rating model, not the model that does the work.
 
 ```
-python3 eval/run_eval.py --cases <cases.json>   # 3 runs per prompt, about $0.02 of Haiku
-python3 -m unittest discover eval               # offline tests of the scorer, free
+python3 eval/run_eval.py --cases <cases.json>   # 3 runs per message, about $0.02 of Haiku
+python3 -m unittest discover eval               # offline tests, free
 ```
 
-The cases are private conversation data and are not in this repo. `sample-cases.json`
-shows the format: `context` holds plain `{role, text}` messages; `thread_rows` holds raw
-session rows, where Claude's replies are reply-tool calls (`toolUses`) with empty text.
+The real messages are private and not in this repo. `sample-cases.json` holds made-up ones in the same
+format, and covers the high and xhigh levels that the private set has few of: `context` holds plain
+`{role, text}` messages; `thread_rows` holds raw session rows, where Claude's replies are reply-tool
+calls (`toolUses`) with empty text.
 
-Each prompt runs two ways:
+Each message runs two ways:
 
-- **context**: the typed words plus up to 6 earlier visible messages.
-- **thread**: how a project thread delivers it: the wake or coordinator-relay XML, earlier user
-  messages wrapped the same way, Claude's replies as reply-tool calls, and tool-call rows
-  with no text in between. Prompts answered
-  in the project chat have no thread form, since the router never runs there.
+- **context**: the typed words plus up to 6 earlier messages.
+- **thread**: how a project thread delivers it: wrapped in XML, with rows in between that hold only tool
+  calls. Messages from the project chat have no thread form, since the router never runs there.
 
-The run copies `hooks/route.ts`, `hooks/rules.ts` and `types/` into a throwaway harness mod and calls
-`prepareClassifierInput`, `buildClassifierRequest` and `$.model.complete` exactly as the router does.
-A run is scored on the tier that does the work by default: when the classifier says a tier above
-`AUTO_TIER_CAP`, the router asks first and runs the cap unless the person says yes, so the eval
-scores the cap. But the asking turn does no work, so a recommendation the case does not accept is
-scored as a miss (a "needless max stall"), whatever tier would run after. It exits 1 when either mode falls below its floor (95% context,
-90% thread). Every miss is printed with the classifier's reason.
+The run copies `hooks/route.ts`, `hooks/rules.ts` and `types/` into a throwaway mod and rates each message
+with the router's own functions. It exits 1 when either mode falls below its floor (95% context, 90%
+thread). A call that still fails after one retry counts as a miss. Every miss is printed with the
+rating model's reason.
 
-A label may change only for a reason that doesn't depend on what the classifier picked, and the case
-then carries a `label_note` saying why.
+A label may change only for a reason that doesn't depend on what the rating model picked. The case then
+carries a `label_note` saying why.
 
-Results (0.4.1 and 0.5.0 on 27 Oct 2026, 0.5.1 on 10 Nov 2026):
+Results of 1.0.0 (22 Dec 2026, 5 runs per message). Older versions had other levels, so their numbers
+can't be compared.
 
-| version | runs | context | thread | max recommended |
-| --- | --- | --- | --- | --- |
-| 0.2.1 | 3 | 98/99 | 62/72 (6 too high, 4 too low) | n/a (max ran) |
-| 0.3.0 | 5 | 164/165 | 120/120 | 5 |
-| 0.4.1 | 5 | 165/165 | 109/120 (4 too high, 7 needless max stalls) | 7 |
-| 0.5.0 | 5 | 163/165 (2 too high) | 118/120 (2 too high), 0 stalls | 0 |
-| 0.5.0 rerun, 10 Nov | 5 | 160/165 (5 too high) | 111/120 (8 too high, 1 stall) | 1 |
-| 0.5.1 | 5 | 156/165 (9 too high) | 113/120 (7 too high), 0 stalls | 0 |
+| cases | context | thread |
+| --- | --- | --- |
+| 33 private | 162/165 (3 too high) | 116/120 (4 too high) |
+| 12 made up | 60/60 | 60/60 |
 
-0.2.1's thread runs had no context, since that version saw none in a thread.
-0.5.1 sends the classifier byte-for-byte the same requests as 0.5.0 (checked over every case), so the
-drop is run-to-run noise of the classifier model: every miss is too high (T1-7, T2-4), none too low.
-A call that still fails after one retry is now counted as a miss; 0.5.0's eval stopped on it.
+The guides were reworded after a first run scored 144/165 and 92/120; no label changed. The reply is JSON with
+the reason first: with the level first, about 1 in 100 replies ended in a stray comma, and as plain text
+Haiku kept writing after the answer.

@@ -1,15 +1,14 @@
-"""Router eval: Mihai's 33 real prompts, scored against tiers chosen before any run.
+"""Rating eval: real prompts, scored against levels chosen before any run.
 
 Usage (from the repo root):  python3 eval/run_eval.py --cases <cases.json> [--runs 3]
-The cases are private conversation data and are not in this repo (format: sample-cases.json).
+The private cases are not in this repo; sample-cases.json holds made-up ones in the same format.
 Costs about $0.02 of Haiku per 3-run pass. Exits 1 if the pass rate drops below the floors.
-A max recommendation holds the work until the person answers, so one the case does not accept is a miss.
 Each prompt runs two ways: 'context' (the words plus earlier messages) and 'thread' (as a project
 thread delivers it: wake/relay XML, earlier messages wrapped, tool rows with no text in between)."""
 import argparse, collections, json, os, re, shutil, subprocess, sys, tempfile
 
-ORDER = ['trivial', 'simple', 'standard', 'hard', 'max']
-FLOORS = {'context': 0.95, 'thread': 0.90}   # share of runs inside each prompt's accepted tiers
+ORDER = ['low', 'medium', 'high', 'xhigh']
+FLOORS = {'context': 0.95, 'thread': 0.90}   # share of runs inside each prompt's accepted levels
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO = os.path.dirname(HERE)
 
@@ -47,14 +46,10 @@ def run_classifier(harness, jobs_path, out_path):
         raise RuntimeError(f'classifier run failed:\n{done.stdout}\n{done.stderr}')
 
 
-def verdict(tier, case, recommended=None):
-    # A recommendation starts no work: the turn only asks the person. Unless the case
-    # accepts the recommended tier, that stall is a miss, whatever tier would run after.
-    if recommended is not None and recommended not in case['ok']:
-        return 'stall'
-    if tier in case['ok']:
+def verdict(level, case):
+    if level in case['ok']:
         return 'ok'
-    return 'over' if ORDER.index(tier) > ORDER.index(case['ideal']) else 'under'
+    return 'over' if ORDER.index(level) > ORDER.index(case['ideal']) else 'under'
 
 
 def score(cases, results):
@@ -62,18 +57,12 @@ def score(cases, results):
     tally = {m: collections.Counter() for m in FLOORS}
     misses = []
     for r in sorted(results, key=lambda r: (r['mode'], r['id'], r['run'])):
-        if not r['ok']:
-            # The harness already retried once; a call that still failed is a miss, not the end of the eval.
-            tally[r['mode']]['failed'] += 1
-            misses.append(f"{r['mode']:7} {r['id']:6} {'(no answer)':13} (failed after a retry): {r.get('error')}")
-            continue
-        # Scored on the tier that runs; a needless recommendation is scored as a stall.
-        v = verdict(r['tier'], by_case[r['id']], r.get('recommended'))
+        # The harness already retried once; a call that still failed is a miss, not the end of the eval.
+        v = verdict(r['level'], by_case[r['id']]) if r['ok'] else 'failed'
         tally[r['mode']][v] += 1
-        tally[r['mode']]['recommended'] += r.get('recommended') is not None
-        picked = r['tier'] if r['classified'] == r['tier'] else f"{r['classified']}->{r['tier']}"
         if v != 'ok':
-            misses.append(f"{r['mode']:7} {r['id']:6} {picked:13} ({v}; expected {'/'.join(by_case[r['id']]['ok'])}): {r['why']}")
+            misses.append(f"{r['mode']:7} {r['id']:6} {r.get('level', '-'):6} ({v}; expected "
+                          f"{'/'.join(by_case[r['id']]['ok'])}): {r.get('why', r.get('error'))}")
     return tally, misses
 
 
@@ -93,12 +82,13 @@ def main():
     print('\n'.join(misses) or 'no misses')
     passed = True
     for mode, t in tally.items():
-        total = t['ok'] + t['over'] + t['under'] + t['stall'] + t['failed']
+        total = sum(t.values())
+        if total == 0:
+            continue
         rate = t['ok'] / total
         passed &= rate >= FLOORS[mode]
-        print(f"{mode:7} {t['ok']}/{total} in range ({rate:.0%}, floor {FLOORS[mode]:.0%}), too high {t['over']}, "
-              f"too low {t['under']}, needless max stalls {t['stall']}, failed calls {t['failed']}, "
-              f"max recommended {t['recommended']}")
+        print(f"{mode:7} {t['ok']}/{total} in range ({rate:.0%}, floor {FLOORS[mode]:.0%}), "
+              f"too high {t['over']}, too low {t['under']}, failed calls {t['failed']}")
     sys.exit(0 if passed else 1)
 
 

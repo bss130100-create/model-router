@@ -1,85 +1,104 @@
 import type {
   ModelRouterClassifier,
-  ModelRouterDecision,
-  ModelRouterEffort,
-  ModelRouterTier,
-  ModelRouterTierSpec,
+  ModelRouterFailing,
+  ModelRouterLevel,
+  ModelRouterPick,
+  ModelRouterRated,
+  ModelRouterWhy,
 } from '../types'
-import { MODEL } from './rules'
+import { CHECKS, DEFAULT_LEVEL } from './rules'
 
-export const TIER_ORDER: readonly ModelRouterTier[] = ['trivial', 'simple', 'standard', 'hard', 'max']
-const EFFORTS: readonly ModelRouterEffort[] = ['low', 'medium', 'high', 'xhigh', 'max']
+const RATED: readonly ModelRouterRated[] = ['low', 'medium', 'high', 'xhigh']
+const ALL: readonly ModelRouterLevel[] = [...RATED, 'max']
 const PROMPT_CHARS = 4000
 const CONTEXT_CHARS = 500
 
-type Tiers = Record<ModelRouterTier, ModelRouterTierSpec>
+type Guides = Record<ModelRouterRated, string>
 
 /** One earlier message, as the classifier reads it. */
 export type ContextMessage = { role: 'user' | 'assistant'; text: string }
 
 /** Throws on the first mistake in rules.ts, so a bad edit never loads silently. */
-export function validateConfig(
-  tiers: Tiers,
-  model: string,
-  classifier: ModelRouterClassifier,
-  onError: ModelRouterTier,
-  autoTierCap: ModelRouterTier,
-  carryFloor: ModelRouterTier,
-): void {
-  if (model.trim() === '') {
-    throw new Error('model-router: MODEL is empty')
-  }
-  for (const tier of TIER_ORDER) {
-    const spec = tiers[tier]
-    if (spec === undefined) {
-      throw new Error(`model-router: TIERS is missing "${tier}"`)
-    }
-    checkEffort(`tier "${tier}"`, spec.effort)
-    if (spec.guide.trim() === '') {
-      throw new Error(`model-router: tier "${tier}" has an empty guide`)
+export function validateConfig(levels: Guides, classifier: ModelRouterClassifier): void {
+  for (const level of RATED) {
+    if (!levels[level]?.trim()) {
+      throw new Error(`model-router: level "${level}" has no guide`)
     }
   }
   if (classifier.model.trim() === '') {
     throw new Error('model-router: CLASSIFIER has an empty model')
   }
-  checkEffort('CLASSIFIER', classifier.effort)
   if (!Number.isInteger(classifier.timeoutMs) || classifier.timeoutMs <= 0) {
     throw new Error('model-router: CLASSIFIER.timeoutMs must be a whole number above 0')
   }
   if (!Number.isInteger(classifier.contextMessages) || classifier.contextMessages < 0) {
     throw new Error('model-router: CLASSIFIER.contextMessages must be a whole number, 0 or more')
   }
-  if (!TIER_ORDER.includes(onError)) {
-    throw new Error(`model-router: ON_CLASSIFIER_ERROR "${onError}" is not a tier`)
-  }
-  if (!TIER_ORDER.includes(autoTierCap)) {
-    throw new Error(`model-router: AUTO_TIER_CAP "${autoTierCap}" is not a tier`)
-  }
-  if (!TIER_ORDER.includes(carryFloor) || TIER_ORDER.indexOf(carryFloor) > TIER_ORDER.indexOf(autoTierCap)) {
-    throw new Error(`model-router: CARRY_FLOOR "${carryFloor}" must be a tier no higher than AUTO_TIER_CAP`)
-  }
 }
 
-function checkEffort(where: string, effort: ModelRouterEffort): void {
-  if (!EFFORTS.includes(effort)) {
-    throw new Error(`model-router: ${where} has effort "${effort}"; use one of ${EFFORTS.join(', ')}`)
-  }
+// ---- Levels ----
+
+function rank(level: ModelRouterLevel): number {
+  return ALL.indexOf(level)
+}
+
+function lower(a: ModelRouterLevel, b: ModelRouterLevel): ModelRouterLevel {
+  return rank(a) < rank(b) ? a : b
 }
 
 /**
- * A #tier tag typed in the prompt; with several, the highest wins. Only a
- * tag of its own counts: not one inside a word, URL or file name
- * (`page.html#simple`) or a longer name (`#max-width`).
+ * The level a turn runs at, and why. The person's #tag wins. A thread set to
+ * max stays there, since they asked for that too. Otherwise the thread's own
+ * setting is the ceiling, and a stuck check adds one level, up to xhigh.
  */
-export function findTag(text: string): ModelRouterTier | null {
-  const found = [...text.toLowerCase().matchAll(/(?<![\w.\/#-])#([a-z]+)(?![\w-])/g)]
-    .map(m => m[1] as ModelRouterTier)
-    .filter(t => TIER_ORDER.includes(t))
-  if (found.length === 0) {
-    return null
+export function levelFor(
+  pick: ModelRouterPick,
+  threadLevel: ModelRouterLevel,
+  isSteppedUp: boolean,
+): { level: ModelRouterLevel; why: ModelRouterWhy } {
+  const source = pick.isCarried ? 'carried' : pick.by
+  if (pick.by === 'tag') {
+    return { level: pick.level, why: source }
   }
-  return found.reduce((a, b) => (TIER_ORDER.indexOf(b) > TIER_ORDER.indexOf(a) ? b : a))
+  if (threadLevel === 'max') {
+    return { level: 'max', why: 'thread' }
+  }
+  const plain = lower(pick.level, threadLevel)
+  const raised = lower(RATED[rank(pick.level) + 1] ?? 'xhigh', threadLevel)
+  if (isSteppedUp && raised !== plain) {
+    return { level: raised, why: 'stepped up' }
+  }
+  return { level: plain, why: plain === pick.level ? source : 'thread' }
 }
+
+/** A turn the person did not start keeps the level of their job, at least DEFAULT_LEVEL; a #tag stays as it is. */
+export function carryPick(pick: ModelRouterPick | null): ModelRouterPick {
+  if (pick?.by === 'tag') {
+    return { ...pick, isCarried: true }
+  }
+  if (pick === null || pick.by === 'error' || rank(pick.level) < rank(DEFAULT_LEVEL)) {
+    return { level: DEFAULT_LEVEL, by: 'rated', isCarried: true, why: '' }
+  }
+  return { ...pick, isCarried: true }
+}
+
+/** A message typed while a turn runs can raise that turn, never lower the work under way; a #tag always counts. */
+export function midTurnPick(running: ModelRouterPick | null, pick: ModelRouterPick): ModelRouterPick {
+  return running === null || pick.by === 'tag' || rank(pick.level) > rank(running.level) ? pick : running
+}
+
+/**
+ * A #level tag in the person's words; with several, the highest wins. Only a
+ * tag of its own counts: not one inside a word, URL or file name
+ * (`page.html#low`), a longer name (`#max-width`) or pasted code.
+ */
+export function findTag(words: string): ModelRouterLevel | null {
+  const prose = words.replace(/```[\s\S]*?```|`[^`\n]*`/g, '')
+  const found = [...prose.toLowerCase().matchAll(/(?<![\w.\/#-])#([a-z]+)(?![\w-])/g)].map(m => m[1])
+  return ALL.findLast(level => found.includes(level)) ?? null
+}
+
+// ---- Reading messages ----
 
 const ENTITIES: Record<string, string> = {
   '&#39;': "'",
@@ -108,171 +127,89 @@ function inner(text: string, tag: string, attr: RegExp): string[] {
     .filter(t => t !== '')
 }
 
-/** A prompt as the router reads it: the person's own words, and colleagues' notes. */
-export type Unwrapped = { words: string; notes: string[] }
+/**
+ * A prompt as the router reads it: what the person typed in this thread, their
+ * words quoted from elsewhere, and colleagues' notes. Only typed words can
+ * carry a #tag: a quoted one was meant for another thread.
+ */
+export type Message = { typed: string; cited: string; notes: string[] }
 
 // What the harness adds to a user row (a background task's notification, a
 // reminder): never the person's words.
 const HARNESS_BLOCK = /<(task-notification|system-reminder)\b[\s\S]*?<\/\1>/g
 
 /** Whether a prompt is a Projects delivery (a wake or a relay), outside what the harness adds. */
-export function isWrapped(text: string): boolean {
+function isWrapped(text: string): boolean {
   return /<(wake|relay|coordinator-relay)\b/.test(text.replace(HARNESS_BLOCK, ''))
 }
 
 /**
  * In a Projects thread a prompt arrives wrapped in XML: a <wake> holding
- * <message>s, or a <relay> holding <cited> messages and a <note>. Only a
- * message from="human" and a cited author="user" are the person's words;
- * notes are what another Claude wrote. Everything else (ids, system notes,
- * messages from the system) is left out, and so is what the harness adds (a
- * background task's notification, a reminder). A prompt with no wrapper is all words.
+ * <message>s, or a <relay> holding <cited> messages and a <note>. The person's
+ * words are the from="human" message that woke the thread and the cited
+ * author="user" ones; notes are what another Claude wrote. Everything else
+ * (ids, system notes, what the harness adds) is left out. A prompt with no
+ * wrapper is all typed.
  */
-export function unwrap(text: string): Unwrapped {
+export function unwrap(text: string): Message {
   const own = text.replace(HARNESS_BLOCK, '')
   if (!isWrapped(own)) {
-    return { words: own, notes: [] }
+    return { typed: own.trim(), cited: '', notes: [] }
   }
-  const words = [...inner(own, 'message', /\bfrom="human"/), ...inner(own, 'cited', /\bauthor="user"/)]
-  return { words: words.join('\n'), notes: inner(own, 'note', /^/) }
+  return {
+    typed: inner(own, 'message', /^(?=.*\btrigger="true").*\bfrom="human"/s).join('\n'),
+    cited: inner(own, 'cited', /\bauthor="user"/).join('\n'),
+    notes: inner(own, 'note', /^/),
+  }
+}
+
+/** What the classifier reads as the request: the person's words, then each note marked as a colleague's. */
+export function requestText(messages: readonly Message[]): string {
+  return messages
+    .flatMap(m => [m.typed, m.cited, ...m.notes.map(n => `(note from a colleague: ${n})`)])
+    .filter(t => t !== '')
+    .join('\n')
+}
+
+/** The words the person typed in this thread: the only ones a #tag counts in. */
+export function typedWords(messages: readonly Message[]): string {
+  return messages.map(m => m.typed).join('\n')
+}
+
+/** Origins whose plain text a person typed; any other plain prompt is an event. */
+const PERSON_ORIGINS = ['composer', 'bridge', 'sdk', 'slack-ping']
+
+/**
+ * The conversation as `$.session.messages({ as: 'api' })` gives it. That form
+ * holds the start message of a thread, which the plain rows leave out.
+ */
+export type Transcript = readonly { role: 'user' | 'assistant'; content: readonly { type: string; text?: unknown }[] }[]
+
+/** The Projects messages in a stretch of the transcript that hold something to rate. */
+function delivered(transcript: Transcript): Message[] {
+  return transcript
+    .filter(m => m.role === 'user')
+    .flatMap(m => m.content)
+    .map(b => (b.type === 'text' && typeof b.text === 'string' ? b.text : ''))
+    .filter(isWrapped)
+    .map(unwrap)
+    .filter(m => requestText([m]) !== '')
 }
 
 /**
- * What the classifier reads as the request: the person's words, then each
- * note marked as a colleague's. '' when there is nothing to classify (a
- * system event, or a message with attachments only).
+ * What a turn has to answer: every Projects message since Claude's last reply
+ * (several can wait in line, and only the last one raises a prompt), then this
+ * prompt. Empty for an event with nothing to rate.
  */
-export function extractRequest(text: string): string {
-  const { words, notes } = unwrap(text)
-  const parts = [...(words.trim() === '' ? [] : [words]), ...notes.map(n => `(note from a colleague: ${n})`)]
-  return parts.join('\n')
+export function findRequest(prompt: { text: string; origin: string }, transcript: Transcript): Message[] {
+  const queued = delivered(transcript.slice(transcript.findLastIndex(m => m.role === 'assistant') + 1))
+  const isEvent = !isWrapped(prompt.text) && !PERSON_ORIGINS.includes(prompt.origin)
+  return (isEvent ? queued : [...queued, unwrap(prompt.text)]).filter(m => requestText([m]) !== '')
 }
 
-/**
- * Tiers above the cap run only on request: the pick drops to the cap and
- * keeps the higher tier as a recommendation the person can act on.
- */
-export function capAutoTier(d: ModelRouterDecision, cap: ModelRouterTier, tiers: Tiers): ModelRouterDecision {
-  if (TIER_ORDER.indexOf(d.tier) <= TIER_ORDER.indexOf(cap)) {
-    return d
-  }
-  return { ...decide(cap, d.source, d.why, tiers), recommended: d.tier }
-}
-
-/**
- * The pick a turn the person did not start (a background task's
- * notification, a PR event, a system event, a slash command) carries from
- * their last prompt, kept between `floor` and `cap`: such a turn usually
- * does real work (reads a result, fixes a failing check), even after a
- * "thanks" picked trivial, and max runs only for the request it was asked
- * for. A pick no turn has run yet (a #max or yes typed while a turn was
- * running) carries whole, so it runs on the next turn. With no pick (a new
- * session, or after a restart) the turn runs at the floor.
- */
-export function carryPick(
-  d: ModelRouterDecision | null,
-  floor: ModelRouterTier,
-  cap: ModelRouterTier,
-  tiers: Tiers,
-): ModelRouterDecision {
-  if (d === null) {
-    return decide(floor, 'carry', 'no pick yet', tiers)
-  }
-  const at = TIER_ORDER.indexOf(d.tier)
-  const top = d.ran ? TIER_ORDER.indexOf(cap) : TIER_ORDER.length - 1
-  const tier = TIER_ORDER[Math.min(Math.max(at, TIER_ORDER.indexOf(floor)), top)] as ModelRouterTier
-  if (tier === d.tier && d.recommended === null) {
-    return d
-  }
-  return { ...decide(tier, d.source, d.why, tiers), ran: d.ran }
-}
-
-/**
- * A recommendation holds the work until the person answers yes or no. The
- * turn that asks does no work, so it runs at the lowest effort.
- */
-export function holdForAnswer(d: ModelRouterDecision, tiers: Tiers): ModelRouterDecision {
-  if (d.recommended === null) {
-    return d
-  }
-  return { ...decide(TIER_ORDER[0] as ModelRouterTier, d.source, d.why, tiers), recommended: d.recommended }
-}
-
-const YES = ['yes', 'y', 'yeah', 'yep', 'yup', 'ok', 'okay', 'sure', 'proceed']
-const NO = ['no', 'n', 'nope', 'nah']
-// A yes only when the whole message is made of them: "go", "do it", "go ahead".
-const GO = ['go', 'ahead', 'do', 'it', 'for']
-// Words that turn an opening yes or no into something else: "ok wait, ...", "sure, but ...".
-const HEDGE = ['but', 'wait', 'though', 'however', 'actually', 'first']
-const ANSWER_WORDS = 10
-
-/**
- * The person's yes or no to the router's question; null for anything else,
- * which is then classified as a new request. A short message that opens with
- * a yes word is a yes, and one that opens with a no word is a no, unless it
- * also holds the opposite ("ok wait, no"), a hedge ("sure, but..."), or a
- * question ("ok, what is 2+2?"): those start something new. "go" and "do"
- * count only in a message made of nothing else, so "do it at hard instead"
- * or "do you think..." is not a yes.
- */
-export function readAnswer(words: string): 'yes' | 'no' | null {
-  const tokens = words.toLowerCase().match(/[a-z]+/g) ?? []
-  const first = tokens[0]
-  if (first === undefined) {
-    return null
-  }
-  if (tokens.length > ANSWER_WORDS || words.includes('?') || tokens.some(t => HEDGE.includes(t))) {
-    return null
-  }
-  if (YES.includes(first)) {
-    return tokens.some(t => NO.includes(t)) ? null : 'yes'
-  }
-  if (NO.includes(first)) {
-    return tokens.some(t => YES.includes(t)) ? null : 'no'
-  }
-  return tokens.every(t => GO.includes(t)) ? 'yes' : null
-}
-
-/** The one line Claude replies with while the work is held. */
-export function heldQuestion(recommended: ModelRouterTier, cap: ModelRouterTier): string {
-  return `The router recommends ${recommended} for this. Reply yes to run it at ${recommended}, or no to run it at ${cap}.`
-}
-
-const HELD_QUESTION = /The router recommends ([a-z]+) for this\. Reply yes to run it at \1, or no to run it at ([a-z]+)\./
-
-/**
- * The question Claude asked in its replies since the person last wrote, read
- * back from the transcript so it holds across a restart or a resumed session;
- * null when Claude did not ask. Only the person's own words end the wait: a
- * colleague's note in between does not.
- */
-export function findHeldQuestion(
-  rows: readonly SessionRow[],
-): { recommended: ModelRouterTier; cap: ModelRouterTier } | null {
-  const lastWords = rows.findLastIndex(r => r.role === 'user' && unwrap(rowText(r)).words.trim() !== '')
-  const replies = visibleMessages(rows.slice(lastWords + 1)).filter(m => m.role === 'assistant')
-  for (const reply of replies.reverse()) {
-    const m = reply.text.match(HELD_QUESTION)
-    const [recommended, cap] = [m?.[1], m?.[2]] as ModelRouterTier[]
-    if (recommended !== undefined && cap !== undefined && TIER_ORDER.includes(recommended) && TIER_ORDER.includes(cap)) {
-      return { recommended, cap }
-    }
-  }
-  return null
-}
-
-/** The route for the held work: yes runs the recommended tier, no runs the cap. */
-export function answerHeld(
-  recommended: ModelRouterTier,
-  answer: 'yes' | 'no',
-  cap: ModelRouterTier,
-  tiers: Tiers,
-): ModelRouterDecision {
-  return decide(answer === 'yes' ? recommended : cap, 'answer', `user said ${answer} to ${recommended}`, tiers)
-}
-
-function cut(text: string, max: number): string {
-  return text.length <= max ? text : `${text.slice(0, max)} [...cut]`
+/** The newest Projects message, read back after a restart lost the pick; empty when there is none. */
+export function lastRequest(transcript: Transcript): Message[] {
+  return delivered(transcript).slice(-1)
 }
 
 /** A session row as the router reads it: its text, and the tool calls it made. */
@@ -295,76 +232,75 @@ export function rowText(row: SessionRow): string {
 }
 
 /**
- * The rows as the person and Claude see them: every row unwrapped (rowText,
- * then extractRequest), and rows left with no text (tool calls, tool
- * results, system events) dropped.
+ * The last `n` messages as the person and Claude see them: every row
+ * unwrapped, and rows left with no text (tool calls, tool results, system
+ * events) dropped BEFORE the last `n` are taken.
  */
-function visibleMessages(rows: readonly SessionRow[]): ContextMessage[] {
-  return rows.map(r => ({ role: r.role, text: extractRequest(rowText(r)) })).filter(r => r.text.trim() !== '')
+export function prepareClassifierInput(rows: readonly SessionRow[], n: number): ContextMessage[] {
+  const visible = rows
+    .map(r => ({ role: r.role, text: requestText([unwrap(rowText(r))]) }))
+    .filter(r => r.text !== '')
+  return n === 0 ? [] : visible.slice(-n)
 }
 
-/**
- * What the classifier reads, from the raw prompt and the raw session rows:
- * the prompt unwrapped, and the last `n` visible messages (empty rows are
- * dropped BEFORE the last `n` are taken).
- */
-export function prepareClassifierInput(
-  prompt: string,
-  rows: readonly SessionRow[],
-  n: number,
-): { prompt: string; context: ContextMessage[] } {
-  const context = n === 0 ? [] : visibleMessages(rows).slice(-n)
-  return { prompt: extractRequest(prompt), context }
+// ---- The rating model ----
+
+function cut(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max)} [...cut]`
 }
 
-/** The system prompt and user message the classifier gets, from prepared input. */
+/** Both ends of a long request: a paste often has the question last. */
+function cutMiddle(text: string, max: number): string {
+  return text.length <= max ? text : `${text.slice(0, max / 2)} [...cut] ${text.slice(-max / 2)}`
+}
+
+/** The system prompt and user message the classifier gets. */
 export function buildClassifierRequest(
-  prompt: string,
+  request: string,
   context: readonly ContextMessage[],
-  tiers: Tiers,
+  levels: Guides,
 ): { system: string; prompt: string } {
   const system = [
-    'You route requests for a coding assistant to the right model and effort.',
-    'Pick the tier the NEW REQUEST needs to be answered correctly.',
-    'Read the recent conversation only to understand the request: a short reply',
+    'You sort requests to a coding assistant by kind. Each kind has a level.',
+    'Read the recent conversation only to understand the NEW REQUEST: a short reply',
     'such as "yes, do it" continues the work discussed before it.',
     '',
-    'Tiers, cheapest first:',
-    ...TIER_ORDER.map(t => `- ${t}: ${tiers[t].guide}`),
+    'Levels, cheapest first:',
+    ...RATED.map(level => `- ${level}: ${levels[level]}`),
     '',
     'Rules:',
-    '- Accuracy matters more than cost. When unsure between two tiers, pick the higher one.',
-    '- Judge the work the request asks for, not how long the request is.',
-    '- Pick for the work the ASSISTANT must do next, not for how much the user wrote.',
-    '- Earlier trouble in the conversation raises the tier only when the new request asks to',
-    '  keep working on that trouble.',
-    '- max is only for a user stuck on the same problem after several failed fixes, or a',
-    '  decision with large consequences. A big build (many features, files or batches) is hard.',
+    '- Go by what the user asks for, not by how hard, long or risky it looks. A request to add',
+    '  features is medium, also when the list is long, a feature is technical, or it includes a',
+    '  remark or a question.',
+    '- When unsure between two levels, pick the one closest to medium.',
+    '- Trouble earlier in the conversation counts only when the new request asks to keep working',
+    '  on it. A plain question asked in the middle of trouble is still low or medium.',
     '- When the user confirms a step the assistant said it would act on next (for example',
-    '  "it is live" after "tell me when the repo exists and I will push"), pick the tier of',
-    '  that work. An acknowledgement that leaves the assistant nothing to do stays trivial.',
+    '  "it is live" after "tell me when the repo exists and I will push"), pick the level of',
+    '  that work. An acknowledgement that leaves the assistant nothing to do stays low.',
+    '- "What is X?" asks for an explanation: medium.',
     '',
     'Reply with one line of JSON and nothing else:',
-    '{"tier": "<tier>", "why": "<at most 8 words>"}',
+    '{"why": "<at most 8 words>", "level": "<level>"}',
   ].join('\n')
   const history = context.map(m => `${m.role.toUpperCase()}: ${cut(m.text, CONTEXT_CHARS)}`)
-  const user = [
+  const prompt = [
     '<recent_conversation>',
     history.length === 0 ? '(none)' : history.join('\n\n'),
     '</recent_conversation>',
     '',
     '<new_request>',
-    cut(prompt, PROMPT_CHARS),
+    cutMiddle(request, PROMPT_CHARS),
     '</new_request>',
   ].join('\n')
-  return { system, prompt: user }
+  return { system, prompt }
 }
 
 /**
  * Reads the classifier's answer: one JSON object and nothing else (a code
- * fence around it is allowed). Throws on anything else, or an unknown tier.
+ * fence around it is allowed). Throws on anything else, or an unknown level.
  */
-export function parseClassifierReply(text: string): { tier: ModelRouterTier; why: string } {
+export function parseClassifierReply(text: string): { level: ModelRouterRated; why: string } {
   const body = text.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/, '$1')
   let parsed: unknown
   try {
@@ -375,117 +311,121 @@ export function parseClassifierReply(text: string): { tier: ModelRouterTier; why
   if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
     throw new Error('classifier reply is not an object')
   }
-  const { tier, why } = parsed as { tier?: unknown; why?: unknown }
-  if (typeof tier !== 'string' || !TIER_ORDER.includes(tier as ModelRouterTier)) {
-    throw new Error(`classifier picked unknown tier: ${String(tier)}`)
+  const { level, why } = parsed as { level?: unknown; why?: unknown }
+  const known = RATED.find(l => l === level)
+  if (known === undefined) {
+    throw new Error(`classifier picked unknown level: ${String(level)}`)
   }
-  return {
-    tier: tier as ModelRouterTier,
-    why: typeof why === 'string' ? cut(why.trim(), 60) : '',
+  return { level: known, why: typeof why === 'string' ? cut(why.trim(), 60) : '' }
+}
+
+// ---- Checks ----
+
+export type Outcome = 'passed' | 'failed'
+
+/** A check found in a command: its name without flags, and what else can set the command's exit code. */
+export type Check = { key: string; after: 'nothing' | 'and' | 'other' }
+
+/** The check a shell command runs, if one of its parts starts with one; `cat ./check.sh` does not. */
+export function findCheck(command: string): Check | null {
+  // A separator inside quotes does not split the command.
+  const flat = command.trim().replace(/'[^']*'|"(?:\\.|[^"\\])*"/g, q => q.replace(/[|;&\n]/g, '_'))
+  const parts = flat.split(/(&&|\|\||[|;\n]|(?<!>)&(?!>))/)
+  for (let i = 0; i < parts.length; i += 2) {
+    const part = (parts[i] ?? '').trim().replace(/^(?:\w+=\S*\s+|timeout\s+(?:-\S+\s+)*\S+\s+|time\s+)+/, '')
+    if (CHECKS.some(c => c.test(part))) {
+      const rest = parts.slice(i + 1).filter((_, n) => n % 2 === 0)
+      return {
+        // -m and node's --test are part of the name; other flags and redirections are not.
+        key: part.split(/\s+/).filter(w => /^(?:-m|--test)$/.test(w) || !/^-|[<>]/.test(w)).join(' '),
+        after: rest.length === 0 ? 'nothing' : rest.every(s => s === '&&') ? 'and' : 'other',
+      }
+    }
   }
+  return null
 }
 
-export function decide(
-  tier: ModelRouterTier,
-  source: ModelRouterDecision['source'],
-  why: string,
-  tiers: Tiers,
-): ModelRouterDecision {
-  return { tier, source, why, model: MODEL, effort: tiers[tier].effort, recommended: null, ran: false }
-}
-
-/** Where the rows that arrived since Claude's last reply start: the batch the next turn answers. */
-export function batchStart(rows: readonly SessionRow[]): number {
-  return rows.findLastIndex(r => r.role === 'assistant') + 1
-}
-
-/**
- * The words of a turn's start-up batch that no prompt.submit routed. A
- * Projects thread starts with several rows queued at once (the coordinator's
- * relay holding the person's message, then system wakes), and the turn's own
- * prompt is the last of them, which has no words. `rows` is the transcript
- * before the current prompt; `routedAt` is the row count when the last pick
- * was made (-1 for none). '' when there is nothing unrouted.
- */
-export function unroutedBatch(rows: readonly SessionRow[], routedAt: number): string {
-  const start = batchStart(rows)
-  if (routedAt >= start) {
-    return ''
-  }
-  return rows
-    .slice(start)
-    .map(rowText)
-    .filter(t => isWrapped(t) && extractRequest(t).trim() !== '')
-    .join('\n')
-}
-
-export function label(d: ModelRouterDecision): string {
-  const rec = d.recommended === null ? '' : `, asking about ${d.recommended}`
-  const head = `route: ${d.model} · ${d.effort} (${d.tier}${rec})`
-  return d.source === 'error' ? `${head} CLASSIFIER FAILED: ${d.why}` : head
-}
+const SAYS_FAILED = /\b[1-9]\d* (?:tests? )?(?:fail|errors?\b)|\bfail(?:ed|ures?)?:? [1-9]|\bFAIL(?:ED)?\b|\berror TS\d/
+const SAYS_PASSED = /\b[1-9]\d* (?:tests? )?pass|\bpass(?:ed)?:? [1-9]|^OK\b|\bPASS\b|test result: ok|\b0 errors\b/m
 
 /**
- * The hidden note the answering model reads beside the prompt. A message
- * that arrives while a turn runs is routed for the next turn: the running
- * turn keeps the route it started with. A recommendation tells Claude to ask
- * and do no work; the answer tells it to do the held work now.
+ * Whether a check passed. The command's exit code tells only when nothing
+ * after the check can change it: `pytest | tail` always exits with 0. Then the
+ * output decides, and null means it does not say.
  */
-export function routeNote(d: ModelRouterDecision, isMidTurn: boolean, cap: ModelRouterTier): string {
-  const why = d.why === '' ? '' : `: ${d.why}`
-  const pick = `${d.model} at ${d.effort} effort (tier ${d.tier}, picked by ${d.source}${why})`
-  const base = isMidTurn
-    ? `[model-router] The router picked ${pick} for this message. The turn already running keeps its route; the pick applies from the next turn.`
-    : `[model-router] This turn runs on ${pick}.`
-  if (d.recommended !== null) {
-    const then = isMidTurn ? 'Carry on with the work already running.' : 'Then end your turn.'
-    return [
-      base,
-      `The router rates this request ${d.recommended}, which runs only when the user says yes.`,
-      'Do not start the work: no reading files, no commands, no checklist, no partial answer.',
-      `Reply with only this line, as a plain message (not a decision card): "${heldQuestion(d.recommended, cap)}"`,
-      then,
-    ].join(' ')
+export function checkOutcome(check: Check, isError: boolean, text: string): Outcome | null {
+  if (check.after === 'nothing') {
+    return isError ? 'failed' : 'passed'
   }
-  if (d.source === 'answer') {
-    return `${base} The user has answered the router's question about the request you held back: do that request now, taking their reply into account.`
+  if (check.after === 'and' && !isError) {
+    return 'passed'
   }
-  if (d.source === 'error') {
-    return `${base} The router's classifier failed, so this runs at the fallback tier: tell the user so in one short line of your reply.`
+  return SAYS_FAILED.test(text) ? 'failed' : SAYS_PASSED.test(text) ? 'passed' : null
+}
+
+const STUCK_AT = 2
+// A check that has not run for this many turns belongs to work that was dropped.
+const FORGET_AFTER = 2
+
+/** The failing checks after one more run. A pass clears the check, and a pass of the whole suite clears its parts. */
+export function recordCheck(failing: ModelRouterFailing, key: string, outcome: Outcome): ModelRouterFailing {
+  if (outcome === 'failed') {
+    return { ...failing, [key]: { fails: (failing[key]?.fails ?? 0) + 1, idle: 0 } }
   }
+  return Object.fromEntries(Object.entries(failing).filter(([k]) => k !== key && !k.startsWith(`${key} `)))
+}
+
+/** The failing checks once a turn has ended. */
+export function afterTurn(failing: ModelRouterFailing): ModelRouterFailing {
+  return Object.fromEntries(
+    Object.entries(failing)
+      .map(([k, c]) => [k, { ...c, idle: c.idle + 1 }] as const)
+      .filter(([, c]) => c.idle <= FORGET_AFTER),
+  )
+}
+
+/** Whether a check has failed twice in a row: the proof that more thinking is needed. */
+export function isStuck(failing: ModelRouterFailing): boolean {
+  return Object.values(failing).some(c => c.fails >= STUCK_AT)
+}
+
+export const ROOT_CAUSE_NOTE =
+  '[model-router] The same check has now failed twice. Stop editing. Find the root cause first: read the whole error, check the assumption behind the last fix, and only then make one change.'
+
+// ---- What the router says ----
+
+const TAGS = ALL.map(level => `#${level}`).join(', ')
+
+/** The hidden note Claude reads beside the message, so it can answer "which effort are you on?". */
+export function routeNote(pick: ModelRouterPick, threadLevel: ModelRouterLevel | null, isSteppedUp: boolean): string {
+  const run = threadLevel === null ? null : levelFor(pick, threadLevel, isSteppedUp)
+  const reason = pick.why === '' ? '' : `: ${pick.why}`
   return [
-    base,
-    'Mention it only if the user asks which model, effort or route is in use.',
-    `The router sets the model and effort of every turn, so this turn runs on ${d.model} even when your system prompt names another model:`,
-    'that name is the session setting the router overrides, not a sign the router is broken.',
-    'Changing the model or effort in the session has no effect;',
-    'to change the effort, the user types #trivial, #simple, #standard, #hard or #max in a message.',
+    run === null
+      ? `[model-router] Effort for this message: ${pick.level}, or the thread's own setting if that is lower or max (${pick.by}${reason}).`
+      : `[model-router] Effort for this message: ${run.level} (${run.why}${reason}). The thread is set to ${threadLevel}.`,
+    pick.by === 'error'
+      ? 'The rating model failed: tell the user so in one short line of your reply.'
+      : 'Mention it only if the user asks about effort or routing.',
+    `The router does not choose the model. To force a level the user types ${TAGS} in a message.`,
   ].join(' ')
 }
 
-/** The text /route prints: on or off, the last pick, tiers and classifier. */
+/** The text /route prints. */
 export function describeRouter(
   isOff: boolean,
-  last: ModelRouterDecision | null,
-  tiers: Tiers,
-  model: string,
+  status: string,
+  levels: Guides,
   classifier: ModelRouterClassifier,
-  onError: ModelRouterTier,
-  autoTierCap: ModelRouterTier,
 ): string {
-  const pick =
-    last === null ? 'none yet' : `${label(last)}, by ${last.source}${last.why === '' ? '' : `: ${last.why}`}`
   return [
-    `Model router is ${isOff ? 'OFF (your /model setting applies)' : 'ON'}.`,
-    `Last pick: ${pick}`,
+    `Model router is ${isOff ? 'OFF (your /effort setting applies)' : 'ON'}.`,
+    `Last turn: ${status}`,
     '',
-    `Every tier runs on ${model}; the tier sets the effort (type #<tier> in a prompt to force one):`,
-    ...TIER_ORDER.map(t => `  ${t} -> ${tiers[t].effort}`),
+    ...RATED.map(level => `  ${level}: ${levels[level]}`),
     '',
-    `Classifier: ${classifier.model} · ${classifier.effort}, reads the last ${classifier.contextMessages} messages.`,
-    `If it fails: ${onError}.`,
-    `It picks up to ${autoTierCap} on its own. For a higher tier it asks first: yes runs it, no runs ${autoTierCap}.`,
-    '',
-    'Edit hooks/rules.ts to change them. /route off or /route on to switch.',
+    `Rated by ${classifier.model} with the last ${classifier.contextMessages} messages. If that fails: ${DEFAULT_LEVEL}.`,
+    `The thread's own setting is the ceiling. Type ${TAGS} in a message to force a level.`,
+    'Edit hooks/rules.ts to change this. /route off or /route on to switch.',
   ].join('\n')
 }
